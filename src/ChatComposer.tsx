@@ -874,8 +874,9 @@ export function ChatComposer({
               <button
                 type="button"
                 className="chat-open-cli"
-                disabled={openCliDisabled || running || disabled}
-                title="在 Terminal 打开 Claude Code（右键复制 resume 命令）"
+                // Open CLI only cares about launch readiness — not history-load "disabled".
+                disabled={openCliDisabled || running}
+                title="在 Terminal 打开 Claude Code（右键复制命令）"
                 onClick={() => onOpenCli()}
                 onContextMenu={(e) => {
                   if (!onCopyCliCommand) return

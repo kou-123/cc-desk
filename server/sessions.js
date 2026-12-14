@@ -681,7 +681,7 @@ export async function getSessionMessages(sessionId, limit = 120, before = null) 
     durationMs,
     thinkingMs,
   }) => {
-    blocks.push({
+    const next = {
       kind: role,
       role,
       text: text || '',
@@ -691,7 +691,44 @@ export async function getSessionMessages(sessionId, limit = 120, before = null) 
       model: model || null,
       durationMs: durationMs ?? null,
       thinkingMs: thinkingMs ?? null,
-    })
+    }
+    // Streamed transcripts often append growing / flattened assistant snapshots.
+    if (role === 'assistant' && blocks.length) {
+      const prev = blocks[blocks.length - 1]
+      if (prev.kind === 'assistant') {
+        const a = String(prev.text || '')
+        const b = String(next.text || '')
+        const na = a.replace(/\s+/g, ' ').trim()
+        const nb = b.replace(/\s+/g, ' ').trim()
+        const same =
+          a &&
+          b &&
+          (b.startsWith(a) ||
+            a.startsWith(b) ||
+            a === b ||
+            (na && nb && (nb.startsWith(na) || na.startsWith(nb) || na === nb)))
+        if (same) {
+          // Prefer the version with real line breaks (markdown renders correctly).
+          const preferB =
+            (b.match(/\n/g) || []).length !== (a.match(/\n/g) || []).length
+              ? (b.match(/\n/g) || []).length > (a.match(/\n/g) || []).length
+              : b.length >= a.length
+          blocks[blocks.length - 1] = {
+            ...prev,
+            ...next,
+            text: preferB ? b : a,
+            images: next.images?.length ? next.images : prev.images,
+            files: next.files?.length ? next.files : prev.files,
+            durationMs: next.durationMs ?? prev.durationMs,
+            thinkingMs: next.thinkingMs ?? prev.thinkingMs,
+            model: next.model || prev.model,
+            timestamp: next.timestamp || prev.timestamp,
+          }
+          return
+        }
+      }
+    }
+    blocks.push(next)
   }
 
   for (const line of raw.split('\n')) {

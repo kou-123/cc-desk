@@ -464,7 +464,11 @@ export default function App() {
       previousTail = next
       setMessages(next)
       setHistoryId(sessionId)
-      if (detail.messages.length && !selectedTurn?.status) chat.clear(sessionId)
+      // Drop the ephemeral live turn only after disk history is on screen,
+      // so switching back mid/after a run doesn't flash empty or duplicate bubbles.
+      if (detail.messages.length && !selectedTurn?.status && !selectedTurn?.running) {
+        chat.clear(sessionId)
+      }
       setLastSyncedAt(Date.now())
     }
 
@@ -826,31 +830,46 @@ export default function App() {
     session: Session,
     project?: ProjectNode | null,
   ) => {
-    if (!session.transcriptPath || chat.turns[session.id]?.running) return
+    if (chat.turns[session.id]?.running) {
+      showToast('请先停止当前回复，再打开 CLI', true)
+      return
+    }
+    const cwd = session.cwd || selectedProject?.cwd
+    if (!cwd) {
+      showToast('当前会话没有项目目录，无法打开 CLI', true)
+      return
+    }
     setBusy(true)
     try {
       const p = project || selectedProject
       const prefs = readLaunchPrefs()
+      const hasTranscript = !!session.transcriptPath
+      // Draft / brand-new chat: open a fresh interactive CLI in the project cwd.
+      // Existing chats: --resume the same session id.
       const launched = await api.launch({
-        sessionId: session.id,
-        cwd: session.cwd,
+        sessionId: hasTranscript ? session.id : null,
+        cwd,
         workspaceId: p?.workspace?.id || null,
         addDirs: p?.addDirs || [],
         model: prefs.model,
         permissionMode: permissionModeToCli(prefs.permissionMode),
         effort: prefs.effort,
       })
-      setLiveSessionId(session.id)
-      setSelection({ kind: 'session', id: session.id })
-      stickBottomRef.current = true
-      lastMetaRef.current = null
+      if (hasTranscript) {
+        setLiveSessionId(session.id)
+        setSelection({ kind: 'session', id: session.id })
+        stickBottomRef.current = true
+        lastMetaRef.current = null
+      }
       if (launched.mode === 'focus') {
         showToast(launched.message || '已切到已有终端中的 Claude CLI')
       } else if (launched.mode === 'attach') {
         showToast(launched.message || '已附着到后台 Claude 会话')
       } else {
         showToast(
-          '已在 macOS Terminal 打开 Claude Code（完整交互界面）。右侧「终端预览同步」只是把命令行对话同步回本页。',
+          hasTranscript
+            ? '已在 macOS Terminal 打开 Claude Code（完整交互界面）。右侧「终端预览同步」只是把命令行对话同步回本页。'
+            : '已在 macOS Terminal 打开新的 Claude Code（当前还是面板里的新对话）。',
         )
       }
     } catch (e) {
@@ -1391,19 +1410,20 @@ export default function App() {
                   onSend={sendMessage}
                   onStop={() => void chat.stop(selectedSession.id).catch(err => showToast(String(err), true))}
                   onToast={showToast}
-                  openCliDisabled={busy || isDraft}
+                  openCliDisabled={
+                    busy ||
+                    !(selectedSession.cwd || selectedProject?.cwd)
+                  }
                   onOpenCli={() =>
                     void resumeSession(selectedSession, selectedProject)
                   }
                   onCopyCliCommand={() => {
                     const prefs = readLaunchPrefs()
-                    const bits = [
-                      `cd ${selectedSession.cwd || '~'}`,
-                      '&&',
-                      'claude',
-                      '--resume',
-                      selectedSession.id,
-                    ]
+                    const cwd = selectedSession.cwd || selectedProject?.cwd || '~'
+                    const bits = [`cd ${cwd}`, '&&', 'claude']
+                    if (selectedSession.transcriptPath) {
+                      bits.push('--resume', selectedSession.id)
+                    }
                     if (prefs.model) bits.push('--model', prefs.model)
                     const perm = permissionModeToCli(prefs.permissionMode)
                     if (perm) bits.push('--permission-mode', perm)

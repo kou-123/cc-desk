@@ -201,6 +201,8 @@ function eventTranslator(send) {
   const streams = new Map()
   let sequence = 0
   let hasText = false
+  /** Coalesce main-scope reply onto one UI key so stream + final don't duplicate. */
+  let mainTextKey = null
   let result
   return {
     read(msg) {
@@ -230,7 +232,10 @@ function eventTranslator(send) {
         const key = scope + ':' + stream.id + ':' + event.index
         stream.blocks.set(event.index, { key, kind })
         if (piece) {
-          if (kind === 'text' && scope === 'main') hasText = true
+          if (kind === 'text' && scope === 'main') {
+            hasText = true
+            mainTextKey = key
+          }
           send({ type: kind === 'thinking' ? 'thinkingDelta' : 'delta', key, text: piece })
         }
       }
@@ -245,8 +250,19 @@ function eventTranslator(send) {
             if (match) stream.blocks.delete(match[0])
             const text = block[block.type]
             if (text) {
-              if (block.type === 'text' && scope === 'main') hasText = true
-              send({ type: block.type, key: match?.[1].key || 'complete:' + sequence++, text })
+              if (block.type === 'text' && scope === 'main') {
+                // Reuse streamed key; avoid a second bubble with the same reply.
+                const key = match?.[1].key || mainTextKey || ('complete:' + sequence++)
+                hasText = true
+                mainTextKey = key
+                send({ type: 'text', key, text })
+              } else {
+                send({
+                  type: block.type,
+                  key: match?.[1].key || 'complete:' + sequence++,
+                  text,
+                })
+              }
             }
           }
           if (block.type === 'tool_use') {
@@ -267,7 +283,10 @@ function eventTranslator(send) {
       }
       if (msg.type === 'result' && scope === 'main') {
         result = msg
+        // result.result is often a flattened dump; never append if we already streamed.
         if (!hasText && !msg.is_error && msg.result) {
+          hasText = true
+          mainTextKey = 'result'
           send({ type: 'text', key: 'result', text: msg.result })
         }
       }
@@ -617,6 +636,10 @@ export async function streamChat(req, res) {
               translator.read(msg)
               if (msg.type === 'result' && !msg.parent_tool_use_id) {
                 translator.finish(0, '')
+                // Result often races the process close/EPIPE. Drop failure
+                // handlers before resolve so park() can keep the worker.
+                activeWorker.onFailure = null
+                activeWorker.parked = true
                 resolve()
               }
             }
