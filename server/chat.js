@@ -291,8 +291,41 @@ export function finishTerminalLaunch(sessionId) {
   openingTerminal.delete(sessionId)
 }
 
+/** Stop the panel's parked -p worker so Terminal can take over the same session. */
 export async function releaseIdleWorker(sessionId) {
-  await workers.get(sessionId)?.stop(true)
+  const worker = workers.get(sessionId)
+  if (worker) {
+    // Hard stop: stdin.end() can hang while the CLI is idle after /compact.
+    await Promise.race([
+      worker.stop(false),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ])
+    if (workers.get(sessionId) === worker) {
+      try {
+        worker.child.kill('SIGKILL')
+      } catch {
+        /* ignore */
+      }
+      await Promise.race([
+        worker.closed,
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ])
+    }
+  }
+  // Clear any leftover non-interactive CLIs still attached to this session.
+  for (let i = 0; i < 12; i++) {
+    const { matches } = await sessionCliProcesses(sessionId)
+    const prints = matches.filter((p) => p.kind === 'print' && p.pid)
+    if (!prints.length) return
+    for (const p of prints) {
+      try {
+        process.kill(p.pid, i < 8 ? 'SIGTERM' : 'SIGKILL')
+      } catch {
+        /* already gone */
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  }
 }
 
 // Keep each turn independent of its HTTP subscribers. Completed streams remain

@@ -477,6 +477,8 @@ export async function getSessionMeta(sessionId) {
 /**
  * Approximate Claude Code status-line context % from the latest transcript usage.
  * used = input + cache_creation + cache_read (same as CLI used_percentage).
+ * After /compact, prefer compactMetadata.postTokens when it is newer than the
+ * last message.usage (compact itself still reports the pre-compact full window).
  */
 export async function getSessionContextUsage(sessionId) {
   const empty = {
@@ -502,28 +504,58 @@ export async function getSessionContextUsage(sessionId) {
     const lines = text.split('\n')
     let usage = null
     let model = null
+    let usageIndex = -1
+    let postCompactTokens = null
+    let postCompactIndex = -1
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i].trim()
       if (!line) continue
       try {
         const row = JSON.parse(line)
         if (row?.isSidechain) continue
-        const u = row?.message?.usage || row?.usage
-        if (!u || typeof u !== 'object') continue
-        if (typeof u.input_tokens !== 'number') continue
-        usage = u
-        model = row?.message?.model || row?.model || null
-        break
+        if (
+          postCompactTokens == null &&
+          row?.type === 'system' &&
+          row?.subtype === 'compact_boundary'
+        ) {
+          const post = row?.compactMetadata?.postTokens
+          if (typeof post === 'number' && Number.isFinite(post) && post >= 0) {
+            postCompactTokens = post
+            postCompactIndex = i
+          }
+        }
+        if (usage == null) {
+          const u = row?.message?.usage || row?.usage
+          if (u && typeof u === 'object' && typeof u.input_tokens === 'number') {
+            usage = u
+            model = row?.message?.model || row?.model || null
+            usageIndex = i
+          }
+        }
+        if (usage != null && postCompactTokens != null) break
       } catch {
         /* skip bad line */
       }
     }
-    if (!usage) return empty
 
-    const usedTokens =
-      Number(usage.input_tokens || 0) +
-      Number(usage.cache_creation_input_tokens || 0) +
-      Number(usage.cache_read_input_tokens || 0)
+    let usedTokens = null
+    // Compact boundary newer than last usage → trust postTokens (e.g. 250k → 8k).
+    if (
+      postCompactTokens != null &&
+      (usageIndex < 0 || usageIndex < postCompactIndex)
+    ) {
+      usedTokens = postCompactTokens
+    } else if (usage) {
+      usedTokens =
+        Number(usage.input_tokens || 0) +
+        Number(usage.cache_creation_input_tokens || 0) +
+        Number(usage.cache_read_input_tokens || 0)
+    } else if (postCompactTokens != null) {
+      usedTokens = postCompactTokens
+    } else {
+      return empty
+    }
+
     const modelStr = String(model || '')
     const windowSize =
       /\[1m\]/i.test(modelStr) ||

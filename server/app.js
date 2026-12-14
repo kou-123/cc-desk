@@ -468,8 +468,9 @@ export function createApp({ staticDir } = {}) {
 
       // Reuse an already-running CLI for this session instead of spawning another.
       if (sessionId) {
+        // Parked panel workers (-p) must yield before Terminal can resume.
         await releaseIdleWorker(sessionId)
-        const { matches, interactive, tty } = await sessionCliProcesses(sessionId)
+        let { matches, interactive, tty } = await sessionCliProcesses(sessionId)
         if (tty && await focusExistingTerminal(tty, !interactive)) {
           return res.json({
             ok: true, reused: true, mode: 'focus', cwd: interactive?.cwd || resolvedCwd,
@@ -500,7 +501,12 @@ export function createApp({ staticDir } = {}) {
         }
 
         if (matches.some(p => p.kind === 'print')) {
-          return res.status(409).json({ error: '另一个非交互 CLI 正在使用此会话，请在它结束后再试' })
+          // One more release pass — process list can lag behind SIGTERM.
+          await releaseIdleWorker(sessionId)
+          ;({ matches, interactive, tty } = await sessionCliProcesses(sessionId))
+          if (matches.some(p => p.kind === 'print')) {
+            return res.status(409).json({ error: '另一个非交互 CLI 正在使用此会话，请在它结束后再试' })
+          }
         }
       }
 

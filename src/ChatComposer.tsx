@@ -344,7 +344,8 @@ export function ChatComposer({
     if (!compactSawRunningRef.current || submitting) return
     let cancelled = false
     const finish = async () => {
-      await new Promise((r) => setTimeout(r, 700))
+      // Wait for compact_boundary / postTokens to land in the transcript.
+      await new Promise((r) => setTimeout(r, 1200))
       if (cancelled || !sessionId) return
       const before = compactBeforeRef.current
       try {
