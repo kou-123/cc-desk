@@ -34,10 +34,28 @@ import {
   type PermissionMode,
 } from './permissionModes'
 import { filterSlashCommands, slashQuery } from './slashCommands'
+import { IconClipboard } from './icons'
 
 import type { SendResult } from './usePanelChat'
 
 const preference = 'cc-desk.chat-model'
+
+/** Collapse large pastes into a Clipboard chip (Cursor / Codex style). */
+const PASTE_CHIP_MIN_LINES = 12
+const PASTE_CHIP_MIN_CHARS = 1600
+/** Auto-grow textarea cap — enough for ~12–14 lines like Cursor. */
+const TEXTAREA_MAX_PX = 320
+
+type PasteChip = { id: string; text: string; lines: number }
+
+function countLines(value: string) {
+  if (!value) return 0
+  return value.split('\n').length
+}
+
+function shouldCollapsePaste(value: string) {
+  return countLines(value) >= PASTE_CHIP_MIN_LINES || value.length >= PASTE_CHIP_MIN_CHARS
+}
 
 type ModelOption = { value: string; label: string }
 
@@ -153,6 +171,7 @@ export function ChatComposer({
   const [slashIndex, setSlashIndex] = useState(0)
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null)
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
+  const [pasteChips, setPasteChips] = useState<PasteChip[]>([])
   const [attachError, setAttachError] = useState('')
   const [dragging, setDragging] = useState(false)
   const [previewSrc, setPreviewSrc] = useState<string | null>(null)
@@ -262,6 +281,13 @@ export function ChatComposer({
   }, [text])
 
   useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = '0px'
+    el.style.height = `${Math.min(el.scrollHeight, TEXTAREA_MAX_PX)}px`
+  }, [text, pasteChips.length])
+
+  useEffect(() => {
     if (!slashOpen) return
     const el = slashListRef.current?.querySelector<HTMLElement>(
       `[data-slash-index="${slashIndex}"]`,
@@ -349,6 +375,33 @@ export function ChatComposer({
     })
   }
 
+  function removePasteChip(id: string) {
+    setPasteChips((prev) => prev.filter((c) => c.id !== id))
+  }
+
+  function expandPasteChip(id: string) {
+    setPasteChips((prev) => {
+      const hit = prev.find((c) => c.id === id)
+      if (!hit) return prev
+      setText((current) => (current ? `${current}\n\n${hit.text}` : hit.text))
+      requestAnimationFrame(() => textareaRef.current?.focus())
+      return prev.filter((c) => c.id !== id)
+    })
+  }
+
+  function addPasteChip(raw: string) {
+    const text = raw.replace(/\r\n/g, '\n')
+    if (!text) return
+    setPasteChips((prev) => [
+      ...prev,
+      {
+        id: crypto.randomUUID(),
+        text,
+        lines: countLines(text),
+      },
+    ])
+  }
+
   function pickModel(value: string) {
     setChoice(value)
     localStorage.setItem(preference, value)
@@ -418,14 +471,18 @@ export function ChatComposer({
   }
 
   async function submit() {
-    const prompt = text.trim()
+    const typed = text.trim()
+    const chipParts = pasteChips.map((c) => c.text.trim()).filter(Boolean)
+    const prompt = [...chipParts, typed].filter(Boolean).join('\n\n')
     if (running || submitting || disabled || (!prompt && !attachments.length)) return
+    const sentChips = pasteChips
     setSubmitting(true)
     try {
       const result = await onSend({ prompt, model, permissionMode, effort, attachments: [...attachments] })
       setTerminalBusy(result === 'terminal')
       if (result === 'sent') {
         setText(current => current === text ? '' : current)
+        setPasteChips(current => current.filter(c => !sentChips.some(sent => sent.id === c.id)))
         setAttachments(current => current.filter(a => !attachments.some(sent => sent.id === a.id)))
         setAttachError('')
       }
@@ -449,7 +506,11 @@ export function ChatComposer({
     }
   }
 
-  const canSend = !disabled && !submitting && !running && (!!text.trim() || attachments.length > 0)
+  const canSend =
+    !disabled &&
+    !submitting &&
+    !running &&
+    (!!text.trim() || pasteChips.length > 0 || attachments.length > 0)
 
   async function copyPreview(src: string) {
     try {
@@ -592,25 +653,64 @@ export function ChatComposer({
             ))}
           </ul>
         ) : null}
+        {pasteChips.length > 0 ? (
+          <ul className="chat-paste-list" aria-label="粘贴的长文本">
+            {pasteChips.map((chip) => (
+              <li key={chip.id} className="chat-paste-chip-wrap">
+                <button
+                  type="button"
+                  className="chat-paste-chip"
+                  title="点击展开到输入框"
+                  disabled={running || disabled}
+                  onClick={() => expandPasteChip(chip.id)}
+                >
+                  <IconClipboard size={13} />
+                  <span>Clipboard ({chip.lines} lines)</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-paste-chip-remove"
+                  aria-label="移除粘贴内容"
+                  disabled={running || disabled}
+                  onClick={() => removePasteChip(chip.id)}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         <textarea
           ref={textareaRef}
           aria-label="向 Claude 提问"
-          placeholder="向 Claude 提问… 可粘贴/拖入图片与文件，输入 / 可选用命令"
-          rows={2}
+          placeholder={
+            pasteChips.length
+              ? '可继续补充说明…'
+              : '向 Claude 提问… 可粘贴/拖入图片与文件，输入 / 可选用命令'
+          }
+          rows={3}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
             const items = e.clipboardData?.items
-            if (!items?.length) return
-            const files: File[] = []
-            for (const item of items) {
-              if (item.kind !== 'file') continue
-              const f = item.getAsFile()
-              if (f) files.push(f)
+            if (items?.length) {
+              const files: File[] = []
+              for (const item of items) {
+                if (item.kind !== 'file') continue
+                const f = item.getAsFile()
+                if (f) files.push(f)
+              }
+              if (files.length) {
+                e.preventDefault()
+                void addFiles(files)
+                return
+              }
             }
-            if (!files.length) return
-            e.preventDefault()
-            void addFiles(files)
+            const pasted = e.clipboardData?.getData('text/plain') || ''
+            if (pasted && shouldCollapsePaste(pasted)) {
+              e.preventDefault()
+              addPasteChip(pasted)
+            }
           }}
           onKeyDown={(e) => {
             if (slashOpen) {

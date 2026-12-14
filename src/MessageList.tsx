@@ -117,11 +117,18 @@ type Props = {
 type ImgMenu = { x: number; y: number; src: string }
 
 function WorkStep({ m }: { m: ChatBlock }) {
+  // Collapsed by default during streaming and after the turn finishes;
+  // user can expand to inspect thinking / tool calls.
+  const [open, setOpen] = useState(false)
   const toolCount = m.tools?.length || 0
   const thinkCount = m.thinking?.length || 0
   const dur = formatDur(m.thinkingMs || m.durationMs)
   return (
-    <details className="step-fold" open={thinkCount > 0}>
+    <details
+      className="step-fold"
+      open={open}
+      onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}
+    >
       <summary>
         <span className="work-arrow">▸</span>
         <span className="work-label">{m.label || '思考与工具'}</span>

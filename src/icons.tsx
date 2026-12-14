@@ -135,6 +135,21 @@ export function IconChevron({ size = 12, className }: IconProps) {
   )
 }
 
+/** Clipboard paste chip (Codex / Cursor style). */
+export function IconClipboard({ size = 14, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden>
+      <rect x="7" y="4.5" width="10" height="3.2" rx="1" stroke="currentColor" strokeWidth="1.6" />
+      <path
+        d="M9 5.5H7.5A2 2 0 0 0 5.5 7.5v12A2 2 0 0 0 7.5 21.5h9a2 2 0 0 0 2-2v-12a2 2 0 0 0-2-2H15"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
 /** Paperclip for chat attachments. */
 export function IconAttach({ size = 16, className }: IconProps) {
   return (

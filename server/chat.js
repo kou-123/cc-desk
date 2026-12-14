@@ -101,7 +101,34 @@ const active = new Map()
 const workers = new Map()
 const IDLE_MS = 10 * 60 * 1000
 
-function startWorker(id, signature, bin, args, cwd) {
+/** Send a control_request to a running CLI and wait for its control_response. */
+function sendControl(child, request, pendingControls, timeoutMs = 8000) {
+  const request_id = randomUUID()
+  const label = request?.subtype || 'control'
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingControls.delete(request_id)
+      reject(new Error(`控制请求超时：${label}`))
+    }, timeoutMs)
+    pendingControls.set(request_id, {
+      resolve(value) { clearTimeout(timer); resolve(value) },
+      reject(err) { clearTimeout(timer); reject(err) },
+    })
+    try {
+      child.stdin.write(JSON.stringify({
+        type: 'control_request',
+        request_id,
+        request,
+      }) + '\n')
+    } catch (err) {
+      clearTimeout(timer)
+      pendingControls.delete(request_id)
+      reject(err)
+    }
+  })
+}
+
+function startWorker(id, signature, bin, args, cwd, { permissionMode = null, model = null } = {}) {
   const child = spawn(bin, args, { cwd, env: enrichedEnv(), stdio: 'pipe' })
   let idleTimer
   let killTimer
@@ -109,7 +136,13 @@ function startWorker(id, signature, bin, args, cwd) {
   let onExit
   const closed = new Promise(resolve => { onExit = resolve })
   const worker = {
-    signature, child, closed, onLine: null, onFailure: null,
+    signature,
+    permissionMode,
+    model: model || null,
+    // Fresh / --resume workers may ignore launch flags until synced.
+    permissionSynced: false,
+    modelSynced: false,
+    child, closed, onLine: null, onFailure: null,
     wake() { clearTimeout(idleTimer) },
     park() {
       worker.onLine = null
@@ -425,17 +458,37 @@ export async function streamChat(req, res) {
     if (!(await stat(cwd)).isDirectory()) throw new Error('项目目录不可用')
     const ws = workspaceId && (await listWorkspaces()).find(w => w.id === workspaceId)
     const dirs = new Set([...addDirs, ...(ws?.addDirs || []), ...dirsFromFiles(ws?.files)])
-    const args = ['-p', '--verbose', '--output-format', 'stream-json', '--include-partial-messages',
-      '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio',
-      '--permission-mode', perm]
-    if (model) args.push('--model', model)
-    if (effortLevel) args.push('--effort', effortLevel)
-    for (const dir of dirs) if (dir !== cwd) args.push('--add-dir', dir)
+    // Keep permission-mode and model out of the reuse signature so mid-session
+    // switches hot-update via control_request instead of killing the idle worker.
+    const modelId = typeof model === 'string' && model.trim() ? model.trim() : null
+    const argsCore = ['-p', '--verbose', '--output-format', 'stream-json', '--include-partial-messages',
+      '--input-format', 'stream-json', '--permission-prompt-tool', 'stdio']
+    if (effortLevel) argsCore.push('--effort', effortLevel)
+    for (const dir of dirs) if (dir !== cwd) argsCore.push('--add-dir', dir)
     const { content } = await buildUserContent(promptText, normalized, cwd, sessionId)
     // Provider changes written by the settings panel must apply on the next turn.
     const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
     const settings = await stat(path.join(configDir, 'settings.json')).catch(() => null)
-    const signature = JSON.stringify([cwd, args, settings?.mtimeMs])
+    const signature = JSON.stringify([cwd, argsCore, settings?.mtimeMs])
+    const launchArgs = () => {
+      const args = [...argsCore, '--permission-mode', perm]
+      if (modelId) args.push('--model', modelId)
+      return args
+    }
+    const spawnFresh = async () => {
+      send({ type: 'status', text: '正在启动 Claude CLI…' })
+      const existing = await findTranscriptPath(sessionId)
+      if (resume && !existing) throw new Error('找不到要继续的会话记录')
+      const bin = await resolveClaudeBin()
+      if (!bin) throw new Error('找不到 Claude Code CLI，请检查本地安装')
+      if (cancelled) throw new Error('已停止生成')
+      const args = launchArgs()
+      args.push(existing ? '--resume' : '--session-id', sessionId)
+      return startWorker(sessionId, signature, bin, args, cwd, {
+        permissionMode: perm,
+        model: modelId,
+      })
+    }
     let cached = workers.get(sessionId)
     if (cached && (cached.stopping || cached.signature !== signature)) {
       await cached.stop(true)
@@ -444,64 +497,132 @@ export async function streamChat(req, res) {
     if (cached) {
       send({ type: 'status', text: '正在等待模型回复…' })
     } else {
-      send({ type: 'status', text: '正在启动 Claude CLI…' })
-      const existing = await findTranscriptPath(sessionId)
-      if (resume && !existing) throw new Error('找不到要继续的会话记录')
-      const bin = await resolveClaudeBin()
-      if (!bin) throw new Error('找不到 Claude Code CLI，请检查本地安装')
-      if (cancelled) throw new Error('已停止生成')
-      args.push(existing ? '--resume' : '--session-id', sessionId)
-      cached = startWorker(sessionId, signature, bin, args, cwd)
+      cached = await spawnFresh()
     }
     if (cancelled) throw new Error('已停止生成')
     worker = cached
     worker.wake()
-    const child = worker.child
+    const pendingControls = new Map()
     const translator = eventTranslator(send)
-    await new Promise((resolve, reject) => {
-      worker.onFailure = reject
-      worker.onLine = line => {
-        if (!line.trim()) return
-        try {
-          const msg = JSON.parse(line)
-          const id = msg.request_id
-          if (msg.type === 'control_request') {
-            const reply = response => child.stdin.write(JSON.stringify({
-              type: 'control_response', response: { request_id: id, ...response },
-            }) + '\n')
-            if (msg.request.subtype !== 'can_use_tool') {
-              reply({ subtype: 'error', error: 'Unsupported control request' })
+    const bindWorker = (activeWorker) => {
+      const child = activeWorker.child
+      return new Promise((resolve, reject) => {
+        activeWorker.onFailure = reject
+        activeWorker.onLine = line => {
+          if (!line.trim()) return
+          try {
+            const msg = JSON.parse(line)
+            if (msg.type === 'control_response') {
+              const rid = msg.response?.request_id || msg.request_id
+              const waiter = rid && pendingControls.get(rid)
+              if (waiter) {
+                pendingControls.delete(rid)
+                if (msg.response?.subtype === 'error') {
+                  waiter.reject(new Error(msg.response.error || '控制请求失败'))
+                } else {
+                  waiter.resolve(msg.response)
+                }
+              }
               return
             }
-            const { tool_name: name, input } = msg.request
-            pending.set(id, allow => {
-              const response = allow ? { behavior: 'allow', updatedInput: input }
-                : { behavior: 'deny', message: '用户拒绝了本次工具调用' }
-              reply({ subtype: 'success', response })
-              send({ type: 'permissionClosed', id })
-            })
-            void approvalPreview(name, input, cwd).catch(() => null).then(preview => {
-              if (pending.has(id) && !cancelled && !run.finished) {
-                send({ type: 'permission', id, name, input, preview })
+            const id = msg.request_id
+            if (msg.type === 'control_request') {
+              const reply = response => child.stdin.write(JSON.stringify({
+                type: 'control_response', response: { request_id: id, ...response },
+              }) + '\n')
+              if (msg.request.subtype !== 'can_use_tool') {
+                reply({ subtype: 'error', error: 'Unsupported control request' })
+                return
               }
-            })
-          } else if (msg.type === 'control_cancel_request') {
-            pending.delete(id)
-            send({ type: 'permissionClosed', id })
-          } else {
-            translator.read(msg)
-            if (msg.type === 'result' && !msg.parent_tool_use_id) {
-              translator.finish(0, '')
-              resolve()
+              const { tool_name: name, input } = msg.request
+              pending.set(id, allow => {
+                const response = allow ? { behavior: 'allow', updatedInput: input }
+                  : { behavior: 'deny', message: '用户拒绝了本次工具调用' }
+                reply({ subtype: 'success', response })
+                send({ type: 'permissionClosed', id })
+              })
+              void approvalPreview(name, input, cwd).catch(() => null).then(preview => {
+                if (pending.has(id) && !cancelled && !run.finished) {
+                  send({ type: 'permission', id, name, input, preview })
+                }
+              })
+            } else if (msg.type === 'control_cancel_request') {
+              pending.delete(id)
+              send({ type: 'permissionClosed', id })
+            } else {
+              translator.read(msg)
+              if (msg.type === 'result' && !msg.parent_tool_use_id) {
+                translator.finish(0, '')
+                resolve()
+              }
             }
+          } catch (err) {
+            reject(err)
           }
-        } catch (err) {
-          reject(err)
         }
+      })
+    }
+    let turnDone = bindWorker(worker)
+    const restartWorker = async () => {
+      turnDone.catch(() => {})
+      await worker.stop(true)
+      if (cancelled) throw new Error('已停止生成')
+      worker = await spawnFresh()
+      worker.wake()
+      turnDone = bindWorker(worker)
+      worker.permissionMode = perm
+      worker.permissionSynced = true
+      worker.model = modelId
+      worker.modelSynced = true
+    }
+    // Sync permission mode without tearing down the idle CLI.
+    if (worker.permissionMode !== perm) {
+      try {
+        await sendControl(worker.child, { subtype: 'set_permission_mode', mode: perm }, pendingControls, 5000)
+        worker.permissionMode = perm
+        worker.permissionSynced = true
+      } catch {
+        await restartWorker()
       }
-      child.stdin.write(JSON.stringify({ type: 'user', session_id: sessionId,
-        parent_tool_use_id: null, message: { role: 'user', content } }) + '\n')
-    })
+    } else if (!worker.permissionSynced) {
+      try {
+        await sendControl(worker.child, { subtype: 'set_permission_mode', mode: perm }, pendingControls, 2000)
+      } catch {
+        /* launch --permission-mode is the fallback */
+      }
+      worker.permissionSynced = true
+    }
+    // Sync model on the same connection via set_model (Agent SDK / stream-json).
+    if (worker.model !== modelId) {
+      try {
+        await sendControl(
+          worker.child,
+          { subtype: 'set_model', model: modelId || undefined },
+          pendingControls,
+          5000,
+        )
+        worker.model = modelId
+        worker.modelSynced = true
+      } catch {
+        await restartWorker()
+      }
+    } else if (!worker.modelSynced) {
+      try {
+        await sendControl(
+          worker.child,
+          { subtype: 'set_model', model: modelId || undefined },
+          pendingControls,
+          2000,
+        )
+      } catch {
+        /* launch --model is the fallback */
+      }
+      worker.modelSynced = true
+    }
+    if (cancelled) throw new Error('已停止生成')
+    worker.child.stdin.write(JSON.stringify({ type: 'user', session_id: sessionId,
+      parent_tool_use_id: null, message: { role: 'user', content } }) + '\n')
+    await turnDone
     if (cancelled) throw new Error('已停止生成')
     worker.park()
     worker = null
