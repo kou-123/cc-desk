@@ -170,6 +170,7 @@ export function ChatComposer({
   const [switching, setSwitching] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null)
+  const [compacting, setCompacting] = useState(false)
   const [attachments, setAttachments] = useState<ChatAttachment[]>([])
   const [pasteChips, setPasteChips] = useState<PasteChip[]>([])
   const [attachError, setAttachError] = useState('')
@@ -187,6 +188,8 @@ export function ChatComposer({
   const slashListRef = useRef<HTMLUListElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const dragDepth = useRef(0)
+  const compactBeforeRef = useRef<number | null>(null)
+  const compactSawRunningRef = useRef(false)
 
   const slashHits = filterSlashCommands(slashQuery(text))
   const slashOpen = slashHits.length > 0 && !running
@@ -318,12 +321,62 @@ export function ChatComposer({
         })
     }
     load()
-    const timer = window.setInterval(load, running ? 2500 : 8000)
+    const timer = window.setInterval(
+      load,
+      compacting ? 1200 : running ? 2500 : 8000,
+    )
     return () => {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [sessionId, running, status])
+  }, [sessionId, running, status, compacting])
+
+  // After /compact finishes, refresh usage and report before → after.
+  useEffect(() => {
+    if (!compacting) {
+      compactSawRunningRef.current = false
+      return
+    }
+    if (running) {
+      compactSawRunningRef.current = true
+      return
+    }
+    if (!compactSawRunningRef.current || submitting) return
+    let cancelled = false
+    const finish = async () => {
+      await new Promise((r) => setTimeout(r, 700))
+      if (cancelled || !sessionId) return
+      const before = compactBeforeRef.current
+      try {
+        const ctx = await api.sessionContext(sessionId)
+        if (cancelled) return
+        setContextUsage({
+          usedTokens: ctx.usedTokens,
+          windowSize: ctx.windowSize,
+          percent: ctx.percent,
+        })
+        const after = ctx.percent
+        if (before != null && after != null) {
+          onToast?.(
+            `上下文已压缩：${Math.round(before)}% → ${Math.round(after)}%`,
+          )
+        } else {
+          onToast?.('上下文压缩完成')
+        }
+      } catch {
+        if (!cancelled) onToast?.('上下文压缩已结束，用量稍后刷新')
+      } finally {
+        if (!cancelled) {
+          setCompacting(false)
+          compactBeforeRef.current = null
+        }
+      }
+    }
+    void finish()
+    return () => {
+      cancelled = true
+    }
+  }, [compacting, running, submitting, sessionId, onToast])
 
   useEffect(() => {
     if (!running || !onStop) return
@@ -506,11 +559,48 @@ export function ChatComposer({
     }
   }
 
+  async function compactContext() {
+    if (!sessionId || running || submitting || disabled || compacting) return
+    compactBeforeRef.current =
+      contextUsage?.percent != null ? contextUsage.percent : null
+    compactSawRunningRef.current = false
+    setCompacting(true)
+    setSubmitting(true)
+    onToast?.('正在压缩上下文…')
+    try {
+      const result = await onSend({
+        prompt: '/compact',
+        model,
+        permissionMode,
+        effort,
+        attachments: [],
+      })
+      setTerminalBusy(result === 'terminal')
+      if (result !== 'sent') {
+        setCompacting(false)
+        compactBeforeRef.current = null
+        if (result === 'terminal') {
+          onToast?.('该会话正在终端中使用，无法压缩', true)
+        }
+      }
+    } catch (err) {
+      setCompacting(false)
+      compactBeforeRef.current = null
+      onToast?.(String(err), true)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   const canSend =
     !disabled &&
     !submitting &&
     !running &&
+    !compacting &&
     (!!text.trim() || pasteChips.length > 0 || attachments.length > 0)
+
+  const canCompact =
+    !!sessionId && !disabled && !submitting && !running && !compacting
 
   async function copyPreview(src: string) {
     try {
@@ -848,50 +938,81 @@ export function ChatComposer({
               const c = 2 * Math.PI * r
               const dash =
                 pct == null ? 0 : (Math.min(100, pct) / 100) * c
+              const usageLabel =
+                pct == null
+                  ? '暂无上下文用量'
+                  : `上下文约 ${contextUsage!.usedTokens.toLocaleString()} / ${contextUsage!.windowSize.toLocaleString()} tokens（${Math.round(pct)}%）`
+              const tip = compacting
+                ? '正在压缩上下文…'
+                : pct == null
+                  ? '点击压缩上下文'
+                  : `${Math.round(pct)}% · 点击压缩`
               return (
-                <div
-                  className={`chat-context-ring${
-                    pct == null
-                      ? ' is-empty'
-                      : pct >= 85
-                        ? ' is-high'
-                        : pct >= 60
-                          ? ' is-mid'
-                          : ''
-                  }`}
-                  tabIndex={0}
-                  title={
-                    pct == null
-                      ? '暂无上下文用量'
-                      : `上下文约 ${contextUsage!.usedTokens.toLocaleString()} / ${contextUsage!.windowSize.toLocaleString()} tokens（${Math.round(pct)}%）`
-                  }
-                  aria-label={
-                    pct == null
-                      ? '暂无上下文用量'
-                      : `上下文已用 ${Math.round(pct)}%`
-                  }
-                >
-                  <svg viewBox="0 0 28 28" width="22" height="22" aria-hidden>
-                    <circle
-                      className="chat-context-track"
-                      cx="14"
-                      cy="14"
-                      r={r}
-                      fill="none"
-                    />
-                    <circle
-                      className="chat-context-arc"
-                      cx="14"
-                      cy="14"
-                      r={r}
-                      fill="none"
-                      strokeDasharray={`${dash} ${c}`}
-                      transform="rotate(-90 14 14)"
-                    />
-                  </svg>
-                  <span className="chat-context-tip">
-                    {pct == null ? '—' : `${Math.round(pct)}%`}
-                  </span>
+                <div className="chat-context-wrap">
+                  <button
+                    type="button"
+                    className={`chat-context-ring${
+                      compacting
+                        ? ' is-compacting'
+                        : pct == null
+                          ? ' is-empty'
+                          : pct >= 85
+                            ? ' is-high'
+                            : pct >= 60
+                              ? ' is-mid'
+                              : ''
+                    }`}
+                    disabled={!canCompact && !compacting}
+                    title={
+                      compacting
+                        ? '正在压缩上下文…'
+                        : `${usageLabel}\n点击运行 /compact 释放上下文`
+                    }
+                    aria-label={
+                      compacting
+                        ? '正在压缩上下文'
+                        : pct == null
+                          ? '压缩上下文'
+                          : `上下文已用 ${Math.round(pct)}%，点击压缩`
+                    }
+                    onClick={() => void compactContext()}
+                  >
+                    <svg viewBox="0 0 28 28" width="22" height="22" aria-hidden>
+                      <circle
+                        className="chat-context-track"
+                        cx="14"
+                        cy="14"
+                        r={r}
+                        fill="none"
+                      />
+                      <circle
+                        className="chat-context-arc"
+                        cx="14"
+                        cy="14"
+                        r={r}
+                        fill="none"
+                        strokeDasharray={`${dash} ${c}`}
+                        transform="rotate(-90 14 14)"
+                      />
+                    </svg>
+                    {compacting ? (
+                      <span className="chat-context-spin" aria-hidden />
+                    ) : null}
+                    <span className={`chat-context-tip${compacting ? ' is-show' : ''}`}>
+                      {tip}
+                    </span>
+                  </button>
+                  {(compacting || (pct != null && pct >= 70)) && (
+                    <button
+                      type="button"
+                      className={`chat-context-compact${compacting ? ' is-busy' : ''}`}
+                      disabled={!canCompact && !compacting}
+                      title={compacting ? '正在压缩上下文…' : '压缩上下文（/compact）'}
+                      onClick={() => void compactContext()}
+                    >
+                      {compacting ? '压缩中…' : '压缩'}
+                    </button>
+                  )}
                 </div>
               )
             })()}

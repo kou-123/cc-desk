@@ -3696,19 +3696,35 @@ button {
   justify-content: flex-end;
   overflow: visible;
 }
+.chat-context-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .chat-context-ring {
   position: relative;
   flex-shrink: 0;
   width: 28px;
   height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--claude-soft);
-  cursor: default;
+  cursor: pointer;
+}
+.chat-context-ring:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--claude) 12%, transparent);
+}
+.chat-context-ring:disabled {
+  cursor: not-allowed;
 }
 .chat-context-ring.is-empty {
-  opacity: 0.4;
+  opacity: 0.55;
   color: var(--muted);
 }
 .chat-context-ring.is-mid {
@@ -3716,6 +3732,10 @@ button {
 }
 .chat-context-ring.is-high {
   color: var(--danger);
+}
+.chat-context-ring.is-compacting {
+  color: var(--claude);
+  opacity: 1;
 }
 .chat-context-track {
   stroke: var(--line-strong);
@@ -3726,6 +3746,20 @@ button {
   stroke-width: 2.5;
   stroke-linecap: round;
   transition: stroke-dasharray 0.2s ease;
+}
+.chat-context-spin {
+  position: absolute;
+  inset: 2px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  border-top-color: currentColor;
+  animation: chat-context-spin 0.75s linear infinite;
+  pointer-events: none;
+}
+@keyframes chat-context-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .chat-context-tip {
   position: absolute;
@@ -3749,9 +3783,36 @@ button {
   transition: opacity 0.12s ease, visibility 0.12s ease;
 }
 .chat-context-ring:hover .chat-context-tip,
-.chat-context-ring:focus-visible .chat-context-tip {
+.chat-context-ring:focus-visible .chat-context-tip,
+.chat-context-tip.is-show {
   opacity: 1;
   visibility: visible;
+}
+.chat-context-compact {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line-strong));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 560;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chat-context-compact:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+.chat-context-compact:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+.chat-context-compact.is-busy {
+  border-color: color-mix(in srgb, var(--claude) 40%, var(--line-strong));
+  background: var(--claude-dim);
+  color: var(--claude);
 }
 .chat-stop {
   flex-shrink: 0;
