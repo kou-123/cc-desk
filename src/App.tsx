@@ -384,16 +384,33 @@ export default function App() {
     })
   }, [viewingSessionId])
 
-  const sessionAttention = useCallback(
-    (id: string) => {
-      if (viewingSessionId === id) return false
+  /** Sidebar trailing mark: spinner while generating, dot when done/needs attention elsewhere. */
+  const sessionStatus = useCallback(
+    (id: string): 'running' | 'attn' | null => {
       const turn = chat.turns[id]
-      if (turn?.approvals?.length) return true
-      if (unreadDone[id]) return true
-      return false
+      if (turn?.running) return 'running'
+      if (viewingSessionId === id) return null
+      if (turn?.approvals?.length) return 'attn'
+      if (unreadDone[id]) return 'attn'
+      return null
     },
     [viewingSessionId, chat.turns, unreadDone],
   )
+
+  function renderSessionStatus(id: string) {
+    const status = sessionStatus(id)
+    if (status === 'running') {
+      return (
+        <span className="side-status is-running" title="正在生成" aria-label="正在生成">
+          <IconRefresh size={12} className="side-spin" />
+        </span>
+      )
+    }
+    if (status === 'attn') {
+      return <span className="side-status is-attn" title="有新回复" aria-label="有新回复" />
+    }
+    return null
+  }
 
   // Warn on window close / Cmd+Q while Claude is still working.
   useEffect(() => {
@@ -720,7 +737,7 @@ export default function App() {
     setNewChatOpen(true)
   }
 
-  function sendMessage(payload: {
+  async function sendMessage(payload: {
     prompt: string
     model: string
     permissionMode: string
@@ -734,7 +751,7 @@ export default function App() {
     }[]
   }) {
     const cwd = selectedSession?.cwd || selectedProject?.cwd
-    if (!cwd) return
+    if (!cwd) return 'failed' as const
     const session = selectedSession || newDraft(cwd, selectedProject?.addDirs || [], selectedProject?.workspace?.id)
     const context = draftContext.current.get(session.id)
     stickBottomRef.current = true
@@ -744,7 +761,7 @@ export default function App() {
       kind,
       data,
     }))
-    void chat.send({
+    return chat.send({
       sessionId: session.id,
       prompt: payload.prompt,
       model: payload.model,
@@ -832,8 +849,6 @@ export default function App() {
         showToast(launched.message || '已切到已有终端中的 Claude CLI')
       } else if (launched.mode === 'attach') {
         showToast(launched.message || '已附着到后台 Claude 会话')
-      } else if (launched.mode === 'panel') {
-        showToast(launched.message || '该会话 CLI 已在面板运行，未新开终端')
       } else {
         showToast(
           '已在 macOS Terminal 打开 Claude Code（完整交互界面）。右侧「终端预览同步」只是把命令行对话同步回本页。',
@@ -1015,19 +1030,22 @@ export default function App() {
             <button
               type="button"
               className={`side-item ${selection?.kind === 'session' && selection.id === pinnedRecent.id ? 'active' : ''}`}
-              title="最近会话"
+              title={
+                sessionStatus(pinnedRecent.id) === 'running'
+                  ? `${sessionTitle(pinnedRecent)}（正在生成）`
+                  : sessionStatus(pinnedRecent.id) === 'attn'
+                    ? `${sessionTitle(pinnedRecent)}（有新回复）`
+                    : '最近会话'
+              }
               onClick={() =>
                 setSelection({ kind: 'session', id: pinnedRecent.id })
               }
             >
-              <span
-                className={`side-attn${sessionAttention(pinnedRecent.id) ? ' on' : ''}`}
-                aria-hidden
-              />
               <span className="ico avatar">
                 <IconUser />
               </span>
               <span className="label">{sessionTitle(pinnedRecent)}</span>
+              {renderSessionStatus(pinnedRecent.id)}
             </button>
           )}
 
@@ -1042,16 +1060,18 @@ export default function App() {
                     projects.find((p) =>
                       p.sessions.some((x) => x.id === s.id),
                     ) || null
-                  const attn = sessionAttention(s.id)
+                  const status = sessionStatus(s.id)
                   return (
                     <div key={s.id} className="session-row">
                       <button
                         type="button"
                         className={`side-item ${selection?.kind === 'session' && selection.id === s.id ? 'active' : ''}`}
                         title={
-                          attn
-                            ? `${sessionTitle(s)}（需要关注）`
-                            : s.cwd || sessionTitle(s)
+                          status === 'running'
+                            ? `${sessionTitle(s)}（正在生成）`
+                            : status === 'attn'
+                              ? `${sessionTitle(s)}（有新回复）`
+                              : s.cwd || sessionTitle(s)
                         }
                         onClick={() =>
                           setSelection({ kind: 'session', id: s.id })
@@ -1072,11 +1092,8 @@ export default function App() {
                           })
                         }}
                       >
-                        <span
-                          className={`side-attn${attn ? ' on' : ''}`}
-                          aria-hidden
-                        />
                         <span className="label">{sessionTitle(s)}</span>
+                        {renderSessionStatus(s.id)}
                       </button>
                       <button
                         type="button"
@@ -1154,16 +1171,18 @@ export default function App() {
                     </div>
                     {open &&
                       visible.map((s) => {
-                        const attn = sessionAttention(s.id)
+                        const status = sessionStatus(s.id)
                         return (
                         <div key={s.id} className="session-row child">
                           <button
                             type="button"
                             className={`side-item child ${selection?.kind === 'session' && selection.id === s.id ? 'active' : ''}`}
                             title={
-                              attn
-                                ? `${sessionTitle(s)}（需要关注）`
-                                : sessionTitle(s)
+                              status === 'running'
+                                ? `${sessionTitle(s)}（正在生成）`
+                                : status === 'attn'
+                                  ? `${sessionTitle(s)}（有新回复）`
+                                  : sessionTitle(s)
                             }
                             onClick={() =>
                               setSelection({ kind: 'session', id: s.id })
@@ -1181,11 +1200,8 @@ export default function App() {
                               })
                             }}
                           >
-                            <span
-                              className={`side-attn${attn ? ' on' : ''}`}
-                              aria-hidden
-                            />
                             <span className="label">{sessionTitle(s)}</span>
+                            {renderSessionStatus(s.id)}
                           </button>
                           <button
                             type="button"
