@@ -142,17 +142,24 @@ function startWorker(id, signature, bin, args, cwd, { permissionMode = null, mod
     // Fresh / --resume workers may ignore launch flags until synced.
     permissionSynced: false,
     modelSynced: false,
+    initialized: false,
+    parked: false,
     child, closed, onLine: null, onFailure: null,
-    wake() { clearTimeout(idleTimer) },
+    wake() {
+      worker.parked = false
+      clearTimeout(idleTimer)
+    },
     park() {
       worker.onLine = null
       worker.onFailure = null
+      worker.parked = true
       stderr = ''
       idleTimer = setTimeout(() => worker.stop(true), IDLE_MS)
       idleTimer.unref()
     },
     stop(graceful = false) {
       clearTimeout(idleTimer)
+      worker.parked = false
       if (!killTimer && child.exitCode === null && child.signalCode === null) {
         if (graceful) child.stdin.end()
         else child.kill('SIGTERM')
@@ -167,6 +174,8 @@ function startWorker(id, signature, bin, args, cwd, { permissionMode = null, mod
   child.stderr.setEncoding('utf8').on('data', part => { stderr = (stderr + part).slice(-2048) })
   createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', line => worker.onLine?.(line))
   const fail = err => {
+    // Idle reuse window: ignore pipe noise; close handler drops a dead child.
+    if (worker.parked) return
     worker.onFailure?.(err)
     worker.stop()
   }
@@ -176,7 +185,10 @@ function startWorker(id, signature, bin, args, cwd, { permissionMode = null, mod
     clearTimeout(idleTimer)
     clearTimeout(killTimer)
     if (workers.get(id) === worker) workers.delete(id)
-    worker.onFailure?.(new Error(stderr.trim() || 'Claude Code 进程已退出'))
+    // Only fail an in-flight turn; parked idle workers are allowed to exit.
+    if (!worker.parked) {
+      worker.onFailure?.(new Error(stderr.trim() || 'Claude Code 进程已退出'))
+    }
     onExit()
   })
   return worker
@@ -289,6 +301,25 @@ export function reserveTerminal(sessionId) {
 
 export function finishTerminalLaunch(sessionId) {
   openingTerminal.delete(sessionId)
+}
+
+/** Panel-owned Claude -p workers (running or idle within the reuse window). */
+export function listPanelWorkers() {
+  const out = []
+  for (const [sessionId, worker] of workers) {
+    const pid = worker?.child?.pid
+    if (!pid || worker.stopping) continue
+    out.push({
+      pid,
+      kind: 'print',
+      status: active.has(sessionId) ? 'running' : 'idle',
+      name: 'cc-desk panel',
+      cwd: null,
+      sessionId,
+      source: 'panel',
+    })
+  }
+  return out
 }
 
 /** Stop the panel's parked -p worker so Terminal can take over the same session. */
@@ -596,6 +627,16 @@ export async function streamChat(req, res) {
       })
     }
     let turnDone = bindWorker(worker)
+    /** Keep the -p process open across turns (Agent SDK handshake). */
+    const ensureInitialized = async () => {
+      if (worker.initialized) return
+      try {
+        await sendControl(worker.child, { subtype: 'initialize' }, pendingControls, 8000)
+      } catch {
+        // Older CLIs may not require initialize; continue with launch flags.
+      }
+      worker.initialized = true
+    }
     const restartWorker = async () => {
       turnDone.catch(() => {})
       await worker.stop(true)
@@ -607,23 +648,63 @@ export async function streamChat(req, res) {
       worker.permissionSynced = true
       worker.model = modelId
       worker.modelSynced = true
+      worker.initialized = false
+      await ensureInitialized()
+    }
+    await ensureInitialized()
+    /** When Auto is unavailable on this CLI/account, fall back to Accept edits. */
+    const applyPermissionMode = async (mode, timeoutMs) => {
+      try {
+        await sendControl(worker.child, { subtype: 'set_permission_mode', mode }, pendingControls, timeoutMs)
+        worker.permissionMode = mode
+        worker.permissionSynced = true
+        return mode
+      } catch (err) {
+        const msg = String(err?.message || err)
+        if (mode === 'auto' && /unavailable|invalid|not.?supported|auto/i.test(msg)) {
+          await sendControl(
+            worker.child,
+            { subtype: 'set_permission_mode', mode: 'acceptEdits' },
+            pendingControls,
+            timeoutMs,
+          )
+          worker.permissionMode = 'acceptEdits'
+          worker.permissionSynced = true
+          return 'acceptEdits'
+        }
+        throw err
+      }
     }
     // Sync permission mode without tearing down the idle CLI.
+    const notePermissionFallback = (requested, applied) => {
+      if (requested === 'auto' && applied === 'acceptEdits') {
+        send({
+          type: 'status',
+          text: '当前环境不支持 Auto，已回退到 Accept edits（文件编辑会自动放行）',
+        })
+      }
+    }
     if (worker.permissionMode !== perm) {
       try {
-        await sendControl(worker.child, { subtype: 'set_permission_mode', mode: perm }, pendingControls, 5000)
-        worker.permissionMode = perm
-        worker.permissionSynced = true
+        const applied = await applyPermissionMode(perm, 5000)
+        notePermissionFallback(perm, applied)
+        perm = applied
       } catch {
+        if (perm === 'auto') {
+          perm = 'acceptEdits'
+          notePermissionFallback('auto', 'acceptEdits')
+        }
         await restartWorker()
       }
     } else if (!worker.permissionSynced) {
       try {
-        await sendControl(worker.child, { subtype: 'set_permission_mode', mode: perm }, pendingControls, 2000)
+        const applied = await applyPermissionMode(perm, 2000)
+        notePermissionFallback(perm, applied)
+        perm = applied
       } catch {
         /* launch --permission-mode is the fallback */
+        worker.permissionSynced = true
       }
-      worker.permissionSynced = true
     }
     // Sync model on the same connection via set_model (Agent SDK / stream-json).
     if (worker.model !== modelId) {

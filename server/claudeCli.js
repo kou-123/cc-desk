@@ -223,7 +223,15 @@ export async function listActiveClaudeCli({ requireProcessList = false } = {}) {
     }
   }
 
-  // Also count live OS processes named claude (covers -p one-shots agents may omit).
+  // Also count live OS processes named claude (covers -p workers agents may omit).
+  // Native installs often run as claude-code-darwin-arm64, not plain "claude".
+  const isClaudeCliCommand = (command) => {
+    const c = String(command || '')
+    if (/\bagents\b/.test(c) && /\b--json\b/.test(c)) return false
+    if (/@anthropic-ai\/claude-code/.test(c)) return true
+    // claude | .../claude | claude-code | claude-code-darwin-arm64 | claude.exe
+    return /(^|[\\/\s])claude(?:-code(?:-[a-z0-9]+)?)?(?:\.exe)?(?:\s|$)/i.test(c)
+  }
   const ps = await run('ps', ['-axo', 'pid=,tty=,command='], { timeoutMs: 4000 })
   if (requireProcessList && !ps.ok) throw new Error('无法读取本机 Claude 进程列表')
   const agentPids = new Set(agents.map(a => Number(a.pid)))
@@ -239,11 +247,7 @@ export async function listActiveClaudeCli({ requireProcessList = false } = {}) {
       const tty = /^(?:tty)?(s\d+)$/.exec(device)
       const command = m[3]
       if (!Number.isFinite(pid)) continue
-      // Match Claude Code CLI, not Cursor/plugins/rg/our agents probe.
-      if (!agentPids.has(pid) && !/(^|[\\/])claude(\s|$)/.test(command) && !/^claude(\s|$)/.test(command)) {
-        continue
-      }
-      if (/\bagents\b/.test(command) && /\b--json\b/.test(command)) continue
+      if (!agentPids.has(pid) && !isClaudeCliCommand(command)) continue
       fromPs.push({ pid, command, tty: tty ? '/dev/tty' + tty[1] : null })
     }
   }

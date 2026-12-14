@@ -1,5 +1,5 @@
 import cors from 'cors'
-import { cancelChatRun, listChatRuns, watchChatRun, decidePermission, focusSessionTerminal, reserveTerminal, releaseIdleWorker, finishTerminalLaunch, streamChat } from './chat.js'
+import { cancelChatRun, listChatRuns, watchChatRun, decidePermission, focusSessionTerminal, reserveTerminal, releaseIdleWorker, finishTerminalLaunch, streamChat, listPanelWorkers } from './chat.js'
 import express from 'express'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -96,7 +96,27 @@ export function createApp({ staticDir } = {}) {
   /** How many Claude Code CLI processes are running on this Mac right now. */
   app.get('/api/claude-cli/active', async (_req, res) => {
     try {
-      res.json(await listActiveClaudeCli())
+      const live = await listActiveClaudeCli()
+      const panel = listPanelWorkers()
+      const byPid = new Map()
+      for (const p of live.processes || []) byPid.set(p.pid, p)
+      for (const p of panel) {
+        const existing = byPid.get(p.pid)
+        if (existing) {
+          existing.source = existing.source || 'panel'
+          existing.status = p.status || existing.status
+          existing.sessionId = existing.sessionId || p.sessionId
+          existing.kind = existing.kind || p.kind
+        } else {
+          byPid.set(p.pid, p)
+        }
+      }
+      const processes = [...byPid.values()].sort((a, b) => a.pid - b.pid)
+      res.json({
+        count: processes.length,
+        processes,
+        checkedAt: live.checkedAt || Date.now(),
+      })
     } catch (err) {
       res.status(500).json({ error: String(err.message || err) })
     }
