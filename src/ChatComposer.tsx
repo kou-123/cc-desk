@@ -81,6 +81,10 @@ type Props = {
   onSend: (payload: ComposerPayload) => Promise<SendResult>
   onStop?: () => void
   onToast?: (msg: string, error?: boolean) => void
+  /** Open interactive Claude Code CLI for this session (Terminal). */
+  onOpenCli?: () => void
+  openCliDisabled?: boolean
+  onCopyCliCommand?: () => void
 }
 
 function pickMapping(src: Partial<ClaudeModelMapping>): ClaudeModelMapping {
@@ -153,6 +157,9 @@ export function ChatComposer({
   onSend,
   onStop,
   onToast,
+  onOpenCli,
+  openCliDisabled,
+  onCopyCliCommand,
 }: Props) {
   const [submitting, setSubmitting] = useState(false)
   const [terminalBusy, setTerminalBusy] = useState(false)
@@ -863,6 +870,22 @@ export function ChatComposer({
             >
               <span aria-hidden>+</span>
             </button>
+            {onOpenCli ? (
+              <button
+                type="button"
+                className="chat-open-cli"
+                disabled={openCliDisabled || running || disabled}
+                title="在 Terminal 打开 Claude Code（右键复制 resume 命令）"
+                onClick={() => onOpenCli()}
+                onContextMenu={(e) => {
+                  if (!onCopyCliCommand) return
+                  e.preventDefault()
+                  onCopyCliCommand()
+                }}
+              >
+                Open CLI
+              </button>
+            ) : null}
             <div
               className={`chat-perm${permOpen ? ' is-open' : ''}`}
               ref={permRef}
@@ -946,75 +969,62 @@ export function ChatComposer({
               const tip = compacting
                 ? '正在压缩上下文…'
                 : pct == null
-                  ? '点击压缩上下文'
-                  : `${Math.round(pct)}% · 点击压缩`
+                  ? '—'
+                  : `${Math.round(pct)}%`
               return (
-                <div className="chat-context-wrap">
-                  <button
-                    type="button"
-                    className={`chat-context-ring${
-                      compacting
-                        ? ' is-compacting'
-                        : pct == null
-                          ? ' is-empty'
-                          : pct >= 85
-                            ? ' is-high'
-                            : pct >= 60
-                              ? ' is-mid'
-                              : ''
-                    }`}
-                    disabled={!canCompact && !compacting}
-                    title={
-                      compacting
-                        ? '正在压缩上下文…'
-                        : `${usageLabel}\n点击运行 /compact 释放上下文`
-                    }
-                    aria-label={
-                      compacting
-                        ? '正在压缩上下文'
-                        : pct == null
-                          ? '压缩上下文'
-                          : `上下文已用 ${Math.round(pct)}%，点击压缩`
-                    }
-                    onClick={() => void compactContext()}
-                  >
-                    <svg viewBox="0 0 28 28" width="22" height="22" aria-hidden>
-                      <circle
-                        className="chat-context-track"
-                        cx="14"
-                        cy="14"
-                        r={r}
-                        fill="none"
-                      />
-                      <circle
-                        className="chat-context-arc"
-                        cx="14"
-                        cy="14"
-                        r={r}
-                        fill="none"
-                        strokeDasharray={`${dash} ${c}`}
-                        transform="rotate(-90 14 14)"
-                      />
-                    </svg>
-                    {compacting ? (
-                      <span className="chat-context-spin" aria-hidden />
-                    ) : null}
-                    <span className={`chat-context-tip${compacting ? ' is-show' : ''}`}>
-                      {tip}
-                    </span>
-                  </button>
-                  {(compacting || (pct != null && pct >= 70)) && (
-                    <button
-                      type="button"
-                      className={`chat-context-compact${compacting ? ' is-busy' : ''}`}
-                      disabled={!canCompact && !compacting}
-                      title={compacting ? '正在压缩上下文…' : '压缩上下文（/compact）'}
-                      onClick={() => void compactContext()}
-                    >
-                      {compacting ? '压缩中…' : '压缩'}
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  className={`chat-context-ring${
+                    compacting
+                      ? ' is-compacting'
+                      : pct == null
+                        ? ' is-empty'
+                        : pct >= 85
+                          ? ' is-high'
+                          : pct >= 60
+                            ? ' is-mid'
+                            : ''
+                  }`}
+                  disabled={!canCompact && !compacting}
+                  title={
+                    compacting
+                      ? '正在压缩上下文…'
+                      : `${usageLabel}\n点击运行 /compact 释放上下文`
+                  }
+                  aria-label={
+                    compacting
+                      ? '正在压缩上下文'
+                      : pct == null
+                        ? '压缩上下文'
+                        : `上下文已用 ${Math.round(pct)}%，点击压缩`
+                  }
+                  onClick={() => void compactContext()}
+                >
+                  <svg viewBox="0 0 28 28" width="22" height="22" aria-hidden>
+                    <circle
+                      className="chat-context-track"
+                      cx="14"
+                      cy="14"
+                      r={r}
+                      fill="none"
+                    />
+                    <circle
+                      className="chat-context-arc"
+                      cx="14"
+                      cy="14"
+                      r={r}
+                      fill="none"
+                      strokeDasharray={`${dash} ${c}`}
+                      transform="rotate(-90 14 14)"
+                    />
+                  </svg>
+                  {compacting ? (
+                    <span className="chat-context-spin" aria-hidden />
+                  ) : null}
+                  <span className={`chat-context-tip${compacting ? ' is-show' : ''}`}>
+                    {tip}
+                  </span>
+                </button>
               )
             })()}
             <div

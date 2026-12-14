@@ -3382,6 +3382,44 @@ button {
   opacity: 0.45;
   cursor: not-allowed;
 }
+.chat-open-cli {
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--claude) 40%, var(--line-strong));
+  background: var(--claude-dim);
+  color: var(--claude-soft);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chat-open-cli:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--claude) 22%, transparent);
+  color: var(--claude);
+  border-color: var(--claude-soft);
+}
+.chat-open-cli:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.live-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 36px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  color: var(--claude-soft);
+  background: var(--claude-dim);
+  border: 1px solid color-mix(in srgb, var(--claude) 30%, transparent);
+  align-self: flex-start;
+  user-select: none;
+}
 
 .chat-perm {
   position: relative;
@@ -3719,12 +3757,6 @@ button {
   justify-content: flex-end;
   overflow: visible;
 }
-.chat-context-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
 .chat-context-ring {
   position: relative;
   flex-shrink: 0;
@@ -3810,32 +3842,6 @@ button {
 .chat-context-tip.is-show {
   opacity: 1;
   visibility: visible;
-}
-.chat-context-compact {
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line-strong));
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  color: var(--danger);
-  font: inherit;
-  font-size: 0.72rem;
-  font-weight: 560;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.chat-context-compact:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 18%, transparent);
-}
-.chat-context-compact:disabled {
-  opacity: 0.7;
-  cursor: default;
-}
-.chat-context-compact.is-busy {
-  border-color: color-mix(in srgb, var(--claude) 40%, var(--line-strong));
-  background: var(--claude-dim);
-  color: var(--claude);
 }
 .chat-stop {
   flex-shrink: 0;

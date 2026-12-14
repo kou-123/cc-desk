@@ -630,16 +630,15 @@ export default function App() {
   const askDeleteSession = (session: Session) => {
     if (chat.turns[session.id]?.running) return showToast('请先停止当前回复', true)
     setCtx(null)
-    if (isEmptySession(session)) {
-      void performDeleteSession(session)
-      return
-    }
     const title = sessionTitle(session)
+    const emptyDraft = !session.transcriptPath && isEmptySession(session)
     setConfirmDlg({
       kind: 'session',
       session,
       title: '删除这条会话？',
-      body: `「${title}」\n\n将删除本地 transcript（等价于删掉 ~/.claude/projects 下对应 .jsonl）。\n不可恢复。`,
+      body: emptyDraft
+        ? `「${title}」\n\n这是一条尚未落盘的草稿会话，删除后无法恢复。`
+        : `「${title}」\n\n将删除本地 transcript（等价于删掉 ~/.claude/projects 下对应 .jsonl）。\n不可恢复。`,
     })
   }
 
@@ -1283,76 +1282,6 @@ export default function App() {
             </div>
           ) : (
             <div className="detail-wrap">
-              <div className="detail-head">
-                <div className="detail-head-main">
-                  <h2 className="detail-title" title={sessionTitle(selectedSession)}>
-                    {sessionTitle(selectedSession)}
-                  </h2>
-                  <div className="detail-meta" title={selectedSession.cwd || undefined}>
-                    {selectedSession.cwd || '—'}
-                  </div>
-                </div>
-                <div className="detail-actions">
-                  {isLive ? (
-                    <span
-                      className="live-pill"
-                      title="这不是另一个模式：只是把 Terminal 里 Claude Code 的对话同步回本页预览"
-                    >
-                      <span className="live-dot" />
-                      同步中
-                      {lastSyncedAt ? (
-                        <span className="live-time">
-                          {new Date(lastSyncedAt).toLocaleTimeString()}
-                        </span>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="live-stop"
-                        onClick={() => setLiveSessionId(null)}
-                      >
-                        停止
-                      </button>
-                    </span>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={busy || isDraft || selectedTurn?.running}
-                    title="复制 resume 命令"
-                    onClick={() => {
-                      const prefs = readLaunchPrefs()
-                      const bits = [
-                        `cd ${selectedSession.cwd || '~'}`,
-                        '&&',
-                        'claude',
-                        '--resume',
-                        selectedSession.id,
-                      ]
-                      if (prefs.model) {
-                        bits.push('--model', prefs.model)
-                      }
-                      const perm = permissionModeToCli(prefs.permissionMode)
-                      if (perm) bits.push('--permission-mode', perm)
-                      if (prefs.effort) bits.push('--effort', prefs.effort)
-                      void navigator.clipboard.writeText(bits.join(' '))
-                      showToast('已复制命令')
-                    }}
-                  >
-                    复制命令
-                  </button>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={busy || isDraft || selectedTurn?.running}
-                    title="在 macOS Terminal 打开 Claude Code，并用 --resume 接上当前会话"
-                    onClick={() =>
-                      void resumeSession(selectedSession, selectedProject)
-                    }
-                  >
-                    Open CLI
-                  </button>
-                </div>
-              </div>
               <div className="detail-body">
                 <ChatMinimap
                   scrollRef={detailScrollRef}
@@ -1382,6 +1311,27 @@ export default function App() {
                 </div>
               </div>
               <div className="detail-composer-dock">
+                {isLive ? (
+                  <div
+                    className="live-bar"
+                    title="把 Terminal 里 Claude Code 的对话同步回本页预览"
+                  >
+                    <span className="live-dot" />
+                    <span>终端预览同步中</span>
+                    {lastSyncedAt ? (
+                      <span className="live-time">
+                        {new Date(lastSyncedAt).toLocaleTimeString()}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="live-stop"
+                      onClick={() => setLiveSessionId(null)}
+                    >
+                      停止
+                    </button>
+                  </div>
+                ) : null}
                 {approvalCount > 0 ? (
                   <div className="tool-approval-dock" role="region" aria-label="工具权限确认">
                     {selectedTurn?.approvals.map((approval) => (
@@ -1441,6 +1391,26 @@ export default function App() {
                   onSend={sendMessage}
                   onStop={() => void chat.stop(selectedSession.id).catch(err => showToast(String(err), true))}
                   onToast={showToast}
+                  openCliDisabled={busy || isDraft}
+                  onOpenCli={() =>
+                    void resumeSession(selectedSession, selectedProject)
+                  }
+                  onCopyCliCommand={() => {
+                    const prefs = readLaunchPrefs()
+                    const bits = [
+                      `cd ${selectedSession.cwd || '~'}`,
+                      '&&',
+                      'claude',
+                      '--resume',
+                      selectedSession.id,
+                    ]
+                    if (prefs.model) bits.push('--model', prefs.model)
+                    const perm = permissionModeToCli(prefs.permissionMode)
+                    if (perm) bits.push('--permission-mode', perm)
+                    if (prefs.effort) bits.push('--effort', prefs.effort)
+                    void navigator.clipboard.writeText(bits.join(' '))
+                    showToast('已复制命令')
+                  }}
                 />
               </div>
             </div>
