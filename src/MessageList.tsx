@@ -20,7 +20,7 @@ export type ChatTool = {
 
 export type ChatBlock = {
   historyIndex?: number
-  kind: 'user' | 'assistant' | 'work'
+  kind: 'user' | 'assistant' | 'work' | 'compact'
   role: string
   text?: string
   images?: string[]
@@ -36,6 +36,7 @@ export type ChatBlock = {
 
 type Turn =
   | { type: 'user'; block: ChatBlock }
+  | { type: 'compact'; block: ChatBlock }
   | { type: 'assistant'; steps: ChatBlock[] }
 
 function formatClock(ts: string | number | null | undefined) {
@@ -61,20 +62,82 @@ function formatDur(ms: number | null | undefined) {
   return `${m}m ${rem}s`
 }
 
+/** /compact continuation payload — fold into a card, don't dump into the chat. */
+function isCompactContinuation(text: string) {
+  const t = String(text || '').trim()
+  if (!t) return false
+  if (/^This session is being continued from a previous conversation/i.test(t)) {
+    return true
+  }
+  return (
+    /ran out of context/i.test(t) &&
+    /Primary Request and Intent:/i.test(t) &&
+    /Continue the conversation from where it left off/i.test(t)
+  )
+}
+
+function compactSummaryBody(text: string) {
+  let t = String(text || '')
+  t = t.replace(
+    /^This session is being continued from a previous conversation[\s\S]*?\n\n/,
+    '',
+  )
+  t = t.replace(/<\/?summary>/gi, '')
+  t = t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
+  t = t.replace(/\n*The messages after this summary[\s\S]*$/i, '')
+  t = t.replace(
+    /\n*Continue the conversation from where it left off[\s\S]*$/i,
+    '',
+  )
+  return t.replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/** Normalize live + history so compact blobs never render as normal bubbles. */
+function normalizeMessages(messages: ChatBlock[]): ChatBlock[] {
+  return messages.map((m) => {
+    if (m.kind === 'compact') return m
+    if (
+      (m.kind === 'user' || m.kind === 'assistant') &&
+      m.text &&
+      isCompactContinuation(m.text)
+    ) {
+      return {
+        ...m,
+        kind: 'compact',
+        role: 'system',
+        text: compactSummaryBody(m.text) || m.text,
+        images: [],
+        files: [],
+      }
+    }
+    return m
+  })
+}
+
 /** Group flat blocks into Codex-like turns (user → assistant staircase). */
 function groupTurns(messages: ChatBlock[]): Turn[] {
   const turns: Turn[] = []
   let i = 0
-  while (i < messages.length) {
-    const m = messages[i]
+  const list = normalizeMessages(messages)
+  while (i < list.length) {
+    const m = list[i]
+    if (m.kind === 'compact') {
+      turns.push({ type: 'compact', block: m })
+      i += 1
+      continue
+    }
     if (m.kind === 'user') {
       turns.push({ type: 'user', block: m })
       i += 1
       continue
     }
     const steps: ChatBlock[] = []
-    while (i < messages.length && messages[i].kind !== 'user') {
-      steps.push(messages[i])
+    while (
+      i < list.length &&
+      list[i].kind !== 'user' &&
+      list[i].kind !== 'compact'
+    ) {
+      steps.push(list[i])
       i += 1
     }
     if (steps.length) turns.push({ type: 'assistant', steps })
@@ -115,6 +178,70 @@ type Props = {
 }
 
 type ImgMenu = { x: number; y: number; src: string }
+
+async function copyText(text: string) {
+  const value = String(text || '')
+  if (!value) throw new Error('没有可复制的内容')
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(value)
+    return
+  }
+  const ta = document.createElement('textarea')
+  ta.value = value
+  ta.style.position = 'fixed'
+  ta.style.left = '-9999px'
+  document.body.appendChild(ta)
+  ta.select()
+  document.execCommand('copy')
+  document.body.removeChild(ta)
+}
+
+function CopyBtn({
+  text,
+  onToast,
+  className = '',
+}: {
+  text: string
+  onToast?: (msg: string, error?: boolean) => void
+  className?: string
+}) {
+  if (!text.trim()) return null
+  return (
+    <button
+      type="button"
+      className={`msg-copy-btn ${className}`.trim()}
+      title="复制内容"
+      aria-label="复制内容"
+      onClick={(e) => {
+        e.stopPropagation()
+        void copyText(text)
+          .then(() => onToast?.('已复制'))
+          .catch((err) =>
+            onToast?.(err instanceof Error ? err.message : String(err), true),
+          )
+      }}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden>
+        <rect
+          x="9"
+          y="9"
+          width="11"
+          height="11"
+          rx="2"
+          stroke="currentColor"
+          strokeWidth="1.8"
+        />
+        <path
+          d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      </svg>
+      <span>复制</span>
+    </button>
+  )
+}
 
 function WorkStep({ m }: { m: ChatBlock }) {
   // Collapsed by default during streaming and after the turn finishes;
@@ -161,6 +288,38 @@ function WorkStep({ m }: { m: ChatBlock }) {
         ))}
       </div>
     </details>
+  )
+}
+
+function CompactCard({
+  m,
+  onToast,
+}: {
+  m: ChatBlock
+  onToast?: (msg: string, error?: boolean) => void
+}) {
+  const clock = formatClock(m.timestamp)
+  const body = String(m.text || '').trim()
+  return (
+    <div
+      data-history-index={m.historyIndex}
+      className="turn turn-compact"
+    >
+      <details className="compact-fold">
+        <summary>
+          <span className="compact-badge">上下文已压缩</span>
+          <span className="compact-hint">点击展开摘要</span>
+          <span className="work-arrow">▸</span>
+        </summary>
+        <div className="compact-body">
+          {body ? <Markdown text={body} /> : <p className="compact-empty">（无摘要正文）</p>}
+          <div className="compact-actions">
+            <CopyBtn text={body} onToast={onToast} />
+          </div>
+        </div>
+      </details>
+      {clock ? <div className="turn-meta">{clock}</div> : null}
+    </div>
   )
 }
 
@@ -218,6 +377,16 @@ export function MessageList({ messages, onToast }: Props) {
   return (
     <div className="messages" onClick={() => setMenu(null)}>
       {turns.map((turn, ti) => {
+        if (turn.type === 'compact') {
+          return (
+            <CompactCard
+              key={turn.block.historyIndex ?? `compact-${ti}`}
+              m={turn.block}
+              onToast={onToast}
+            />
+          )
+        }
+
         if (turn.type === 'user') {
           const m = turn.block
           const clock = formatClock(m.timestamp)
@@ -231,6 +400,7 @@ export function MessageList({ messages, onToast }: Props) {
               id={`user-turn-${userIdx}`}
             >
               <div className="turn-user-bubble">
+                <CopyBtn text={m.text || ''} onToast={onToast} className="is-user" />
                 {m.images && m.images.length > 0 ? (
                   <ImageThumbs
                     images={m.images}
@@ -258,28 +428,45 @@ export function MessageList({ messages, onToast }: Props) {
 
         const { steps } = turn
         const meta = turnMeta(steps)
+        const replyText = steps
+          .filter((s) => s.kind === 'assistant' && s.text)
+          .map((s) => s.text)
+          .join('\n\n')
 
         return (
           <div key={steps[0].historyIndex ?? `live-${ti}`} className="turn turn-assistant">
             {meta ? <div className="turn-meta">{meta}</div> : null}
 
             <div className="turn-rail">
-              {steps.map((m, si) => m.kind === 'work' ? (
-                <div data-history-index={m.historyIndex} key={m.historyIndex ?? `w-${si}`} className="turn-step">
-                  <WorkStep m={m} />
-                </div>
-              ) : (
-                <div data-history-index={m.historyIndex} key={m.historyIndex ?? `a-${si}`} className="turn-reply">
-                  {m.images && m.images.length > 0 ? (
-                    <ImageThumbs
-                      images={m.images}
-                      onPreview={setPreview}
-                      onMenu={openMenu}
-                    />
-                  ) : null}
-                  {m.text ? <Markdown text={m.text} /> : null}
-                </div>
-              ))}
+              {steps.map((m, si) =>
+                m.kind === 'work' ? (
+                  <div
+                    data-history-index={m.historyIndex}
+                    key={m.historyIndex ?? `w-${si}`}
+                    className="turn-step"
+                  >
+                    <WorkStep m={m} />
+                  </div>
+                ) : (
+                  <div
+                    data-history-index={m.historyIndex}
+                    key={m.historyIndex ?? `a-${si}`}
+                    className="turn-reply"
+                  >
+                    {si === steps.findIndex((s) => s.kind === 'assistant' && s.text) ? (
+                      <CopyBtn text={replyText} onToast={onToast} />
+                    ) : null}
+                    {m.images && m.images.length > 0 ? (
+                      <ImageThumbs
+                        images={m.images}
+                        onPreview={setPreview}
+                        onMenu={openMenu}
+                      />
+                    ) : null}
+                    {m.text ? <Markdown text={m.text} /> : null}
+                  </div>
+                ),
+              )}
             </div>
           </div>
         )

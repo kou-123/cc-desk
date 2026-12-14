@@ -406,6 +406,46 @@ function isNoiseText(text) {
   return false
 }
 
+/** After /compact, Claude Code injects a long "session continued" user blob. */
+function isCompactContinuation(text) {
+  const t = String(text || '').trim()
+  if (!t) return false
+  if (/^This session is being continued from a previous conversation/i.test(t)) {
+    return true
+  }
+  // Some CLIs / providers phrase the same payload slightly differently.
+  if (
+    /ran out of context/i.test(t) &&
+    /Primary Request and Intent:/i.test(t) &&
+    /Continue the conversation from where it left off/i.test(t)
+  ) {
+    return true
+  }
+  return false
+}
+
+function compactSummaryBody(text) {
+  let t = String(text || '')
+  t = t.replace(
+    /^This session is being continued from a previous conversation[\s\S]*?\n\n/,
+    '',
+  )
+  t = t.replace(/<summary>[\s\S]*?<\/summary>/gi, (block) => {
+    // Keep the inner summary, drop the wrapper tags if present.
+    return String(block).replace(/<\/?summary>/gi, '')
+  })
+  t = t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
+  t = t.replace(
+    /\n*The messages after this summary[\s\S]*$/i,
+    '',
+  )
+  t = t.replace(
+    /\n*Continue the conversation from where it left off[\s\S]*$/i,
+    '',
+  )
+  return t.replace(/\n{3,}/g, '\n\n').trim()
+}
+
 /** CC Desk injects this hint for staged files — show as chips, not raw path dump. */
 const UPLOAD_HINT_RE =
   /\n*\s*用户附带了以下本地文件（可用 Read 工具查看）：\s*\n((?:[ \t]*- .+\n?)*)/g
@@ -877,6 +917,25 @@ export async function getSessionMessages(sessionId, limit = 120, before = null) 
         lastUser &&
         (lastUser.images?.length || 0) >= images.length
       ) {
+        continue
+      }
+      // /compact injects a huge continuation summary as a user message —
+      // show a compact card instead of dumping it into the chat.
+      if (cleanText && isCompactContinuation(cleanText)) {
+        turnStartMs = null
+        thinkingMsAccum = 0
+        blocks.push({
+          kind: 'compact',
+          role: 'system',
+          text: compactSummaryBody(cleanText) || cleanText,
+          images: [],
+          files: [],
+          timestamp: ts || null,
+          model: null,
+          durationMs: null,
+          thinkingMs: null,
+        })
+        lastUser = null
         continue
       }
       turnStartMs = tsMs

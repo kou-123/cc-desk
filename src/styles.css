@@ -1003,12 +1003,25 @@ button {
 }
 
 .turn-user-bubble {
+  position: relative;
   max-width: min(640px, 88%);
-  padding: 10px 14px;
+  padding: 10px 40px 10px 14px;
   border-radius: 14px 14px 4px 14px;
   background: var(--bg-user);
   border: 1px solid var(--line-strong);
   color: var(--text);
+}
+
+.turn-user-bubble .msg-copy-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  opacity: 0;
+}
+
+.turn-user:hover .msg-copy-btn,
+.turn-user:focus-within .msg-copy-btn {
+  opacity: 1;
 }
 
 .turn-assistant {
@@ -1043,8 +1056,132 @@ button {
 }
 
 .turn-reply {
-  padding: 2px 0 2px 2px;
+  position: relative;
+  padding: 2px 36px 2px 2px;
   color: var(--text);
+}
+
+.turn-reply .msg-copy-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  opacity: 0;
+  z-index: 1;
+}
+
+.turn-assistant:hover .msg-copy-btn,
+.turn-assistant:focus-within .msg-copy-btn {
+  opacity: 1;
+}
+
+.msg-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-elev);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: 0.12s ease;
+}
+
+.msg-copy-btn:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--claude) 45%, var(--line-strong));
+  background: color-mix(in srgb, var(--claude-dim) 55%, var(--bg-elev));
+}
+
+.msg-copy-btn.is-user {
+  background: color-mix(in srgb, var(--bg-elev) 80%, transparent);
+}
+
+.turn-compact {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  max-width: min(720px, 100%);
+}
+
+.compact-fold {
+  border: 1px solid color-mix(in srgb, var(--claude) 28%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--claude-dim) 45%, var(--bg-elev));
+  overflow: hidden;
+}
+
+.compact-fold > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.compact-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.compact-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 650;
+  color: var(--claude-soft);
+  background: var(--claude-dim);
+  border: 1px solid color-mix(in srgb, var(--claude) 30%, transparent);
+}
+
+.compact-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.compact-fold > summary .work-arrow {
+  margin-left: auto;
+  transition: transform 0.15s ease;
+}
+
+.compact-fold[open] > summary .work-arrow {
+  transform: rotate(90deg);
+}
+
+.compact-body {
+  padding: 0 14px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--claude) 18%, var(--line));
+  max-height: min(42vh, 420px);
+  overflow: auto;
+  font-size: 0.86rem;
+}
+
+.compact-empty {
+  margin: 10px 0 0;
+  color: var(--dim);
+}
+
+.compact-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.compact-actions .msg-copy-btn {
+  opacity: 1;
+  position: static;
 }
 
 .turn-reply + .turn-reply {
