@@ -43,12 +43,9 @@ export function NewChatModal({
     projects.find((p) => p.key === preferredKey && !!p.cwd) || null
   const native = isElectronApp()
 
-  const [name, setName] = useState(preferred?.name || '')
-  const [paths, setPaths] = useState<string[]>(
-    preferred?.cwd
-      ? uniqPaths([preferred.cwd, ...(preferred.addDirs || [])])
-      : [],
-  )
+  // Always start blank — pick folders via the system picker (don't reuse last project).
+  const [name, setName] = useState('')
+  const [paths, setPaths] = useState<string[]>([])
   const [webPick, setWebPick] = useState(false)
 
   const folders = useMemo(() => {
