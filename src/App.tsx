@@ -82,17 +82,20 @@ type PendingConfirm =
       session: Session
       title: string
       body: string
+      subject?: string
     }
   | {
       kind: 'project'
       project: ProjectNode
       title: string
       body: string
+      subject?: string
     }
   | {
       kind: 'workspace'
       title: string
       body: string
+      subject?: string
     }
 
 const SESSION_PREVIEW = 5
@@ -652,7 +655,8 @@ export default function App() {
       kind: 'session',
       session,
       title: '删除这条会话？',
-      body: `「${title}」\n\n将删除本地 transcript（等价于删掉 ~/.claude/projects 下对应 .jsonl）。\n不可恢复。`,
+      subject: title,
+      body: '将删除本地 transcript（~/.claude/projects 下对应 .jsonl）。\n不可恢复。',
     })
   }
 
@@ -663,9 +667,10 @@ export default function App() {
     setConfirmDlg({
       kind: 'project',
       project,
-      title: `移除项目「${project.name}」？`,
+      title: '移除这个项目？',
+      subject: project.name,
       body: project.workspace
-        ? `• 删除 CC Desk 里的 workspace\n• 并用 claude purge 清除该目录下 Claude Code 本地数据（约 ${n} 条会话）\n\n不可恢复。`
+        ? `• 删除 CC Desk 里的 workspace\n• 并用 claude purge 清除该目录下 Claude Code 本地数据（约 ${n} 条会话）\n不可恢复。`
         : `将清除约 ${n} 条会话的 Claude Code 本地数据（claude purge / 删除 transcript）。\n不可恢复。`,
     })
   }
@@ -1594,6 +1599,7 @@ export default function App() {
         <ConfirmDialog
           title={confirmDlg.title}
           body={confirmDlg.body}
+          subject={confirmDlg.subject}
           confirmLabel="删除"
           busy={busy}
           onCancel={() => {

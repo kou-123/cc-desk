@@ -1934,7 +1934,8 @@ export function SettingsPage({ busy, onClose, onToast }: Props) {
 
       {pendingDelete ? (
         <ConfirmDialog
-          title={`删除本地供应商「${pendingDelete.name}」？`}
+          title="删除这个供应商？"
+          subject={pendingDelete.name}
           body="只会从本应用的供应商库移除，不会改动 Claude Code 当前配置。"
           confirmLabel="删除"
           cancelLabel="取消"
