@@ -514,9 +514,38 @@ export async function getSessionMeta(sessionId) {
   }
 }
 
+/** Pull Claude Code's real context window from modelUsage / cost-state / [1m] ids. */
+function contextWindowFromModelUsage(mu) {
+  if (!mu || typeof mu !== 'object') return { window: null, model: null }
+  let window = null
+  let model = null
+  for (const [mid, info] of Object.entries(mu)) {
+    if (!model) model = mid
+    const w = info && typeof info === 'object' ? Number(info.contextWindow) : NaN
+    if (Number.isFinite(w) && w > 0) {
+      window = Math.max(window || 0, w)
+    }
+    if (/\[1m\]/i.test(String(mid))) {
+      window = Math.max(window || 0, 1_000_000)
+    }
+  }
+  return { window, model }
+}
+
+function inferContextWindow(modelStr, explicitWindow) {
+  if (Number.isFinite(explicitWindow) && explicitWindow > 0) return explicitWindow
+  const s = String(modelStr || '')
+  if (/\[1m\]/i.test(s) || /1000000|1_?000_?000/.test(s)) return 1_000_000
+  // Bare "1m" in id (avoid matching random "m" tokens).
+  if (/(^|[^a-z0-9])1m([^a-z0-9]|$)/i.test(s)) return 1_000_000
+  return 200_000
+}
+
 /**
  * Approximate Claude Code status-line context % from the latest transcript usage.
  * used = input + cache_creation + cache_read (same as CLI used_percentage).
+ * window = Claude Code's real contextWindow when present (result/cost-state),
+ * else [1m] model ids → 1M, else 200k.
  * After /compact, prefer compactMetadata.postTokens when it is newer than the
  * last message.usage (compact itself still reports the pre-compact full window).
  */
@@ -534,7 +563,7 @@ export async function getSessionContextUsage(sessionId) {
   const st = await fsp.stat(transcriptPath)
   if (!st.size) return empty
 
-  const readSize = Math.min(st.size, 512 * 1024)
+  const readSize = Math.min(st.size, 768 * 1024)
   const start = st.size - readSize
   const fh = await fsp.open(transcriptPath, 'r')
   try {
@@ -547,6 +576,7 @@ export async function getSessionContextUsage(sessionId) {
     let usageIndex = -1
     let postCompactTokens = null
     let postCompactIndex = -1
+    let explicitWindow = null
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i].trim()
       if (!line) continue
@@ -564,15 +594,35 @@ export async function getSessionContextUsage(sessionId) {
             postCompactIndex = i
           }
         }
+        // Claude Code persists the real window on result.modelUsage / cost-state
+        // (often as deepseek-…[1m] even when message.model omits the suffix).
+        for (const key of [
+          'modelUsage',
+          'model_usage_since_last_result',
+          'model_usage',
+        ]) {
+          if (explicitWindow != null && model) break
+          const hit = contextWindowFromModelUsage(row?.[key])
+          if (hit.window != null) {
+            explicitWindow = Math.max(explicitWindow || 0, hit.window)
+          }
+          if (!model && hit.model) model = hit.model
+        }
         if (usage == null) {
           const u = row?.message?.usage || row?.usage
           if (u && typeof u === 'object' && typeof u.input_tokens === 'number') {
             usage = u
-            model = row?.message?.model || row?.model || null
+            if (!model) model = row?.message?.model || row?.model || null
             usageIndex = i
           }
         }
-        if (usage != null && postCompactTokens != null) break
+        if (
+          usage != null &&
+          postCompactTokens != null &&
+          (explicitWindow != null || model)
+        ) {
+          break
+        }
       } catch {
         /* skip bad line */
       }
@@ -604,12 +654,7 @@ export async function getSessionContextUsage(sessionId) {
     }
 
     const modelStr = String(model || '')
-    const windowSize =
-      /\[1m\]/i.test(modelStr) ||
-      /1m/i.test(modelStr) ||
-      /1000000|1_?000_?000/.test(modelStr)
-        ? 1_000_000
-        : 200_000
+    const windowSize = inferContextWindow(modelStr, explicitWindow)
     const percent =
       windowSize > 0
         ? Math.min(100, Math.round((usedTokens / windowSize) * 1000) / 10)
