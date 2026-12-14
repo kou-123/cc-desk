@@ -1284,23 +1284,41 @@ export default function App() {
           ) : (
             <div className="detail-wrap">
               <div className="detail-head">
-                <h2 className="detail-title">{sessionTitle(selectedSession)}</h2>
-                <div className="detail-meta">{selectedSession.cwd || '—'}</div>
-                <div className="hero-actions detail-actions">
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={busy || isDraft || selectedTurn?.running}
-                    title="用 macOS 自带 Terminal.app 打开 Claude Code（交互 TUI，带颜色），并用 --resume 接上当前会话"
-                    onClick={() =>
-                      void resumeSession(selectedSession, selectedProject)
-                    }
-                  >
-                    Open Claude Code CLI
-                  </button>
+                <div className="detail-head-main">
+                  <h2 className="detail-title" title={sessionTitle(selectedSession)}>
+                    {sessionTitle(selectedSession)}
+                  </h2>
+                  <div className="detail-meta" title={selectedSession.cwd || undefined}>
+                    {selectedSession.cwd || '—'}
+                  </div>
+                </div>
+                <div className="detail-actions">
+                  {isLive ? (
+                    <span
+                      className="live-pill"
+                      title="这不是另一个模式：只是把 Terminal 里 Claude Code 的对话同步回本页预览"
+                    >
+                      <span className="live-dot" />
+                      同步中
+                      {lastSyncedAt ? (
+                        <span className="live-time">
+                          {new Date(lastSyncedAt).toLocaleTimeString()}
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="live-stop"
+                        onClick={() => setLiveSessionId(null)}
+                      >
+                        停止
+                      </button>
+                    </span>
+                  ) : null}
                   <button
                     type="button"
                     className="btn"
+                    disabled={busy || isDraft || selectedTurn?.running}
+                    title="复制 resume 命令"
                     onClick={() => {
                       const prefs = readLaunchPrefs()
                       const bits = [
@@ -1320,29 +1338,19 @@ export default function App() {
                       showToast('已复制命令')
                     }}
                   >
-                    Copy command
+                    复制命令
                   </button>
-                  {isLive ? (
-                    <span
-                      className="live-pill"
-                      title="这不是另一个模式：只是把 Terminal 里 Claude Code 的对话同步回本页预览"
-                    >
-                      <span className="live-dot" />
-                      终端预览同步中
-                      {lastSyncedAt ? (
-                        <span className="live-time">
-                          {new Date(lastSyncedAt).toLocaleTimeString()}
-                        </span>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="live-stop"
-                        onClick={() => setLiveSessionId(null)}
-                      >
-                        停止预览
-                      </button>
-                    </span>
-                  ) : null}
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={busy || isDraft || selectedTurn?.running}
+                    title="在 macOS Terminal 打开 Claude Code，并用 --resume 接上当前会话"
+                    onClick={() =>
+                      void resumeSession(selectedSession, selectedProject)
+                    }
+                  >
+                    Open CLI
+                  </button>
                 </div>
               </div>
               <div className="detail-body">

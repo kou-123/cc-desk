@@ -738,32 +738,55 @@ button {
 
 .detail-head {
   flex: 0 0 auto;
-  padding: 24px 36px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 36px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--line);
   z-index: 2;
+  min-width: 0;
+}
+
+.detail-head-main {
+  flex: 1;
+  min-width: 0;
 }
 
 .detail-title {
-  margin: 0 0 6px;
-  font-size: 1.25rem;
+  margin: 0;
+  font-size: 0.98rem;
   font-weight: 650;
   letter-spacing: -0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .detail-meta {
   color: var(--dim);
-  font-size: 0.8rem;
+  font-size: 0.72rem;
   font-family: var(--font-mono);
-  margin-bottom: 12px;
-  word-break: break-all;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .detail-actions {
-  justify-content: flex-start;
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+}
+
+.detail-actions .btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 0.78rem;
+  border-radius: 8px;
 }
 
 .live-pill {
@@ -3198,7 +3221,7 @@ button {
 
 .chat-composer {
   flex: 0 0 auto;
-  margin: 0 36px 18px;
+  margin: 0 36px 12px;
 }
 .hero .chat-composer {
   /* Same horizontal inset as session detail composer */
@@ -3210,8 +3233,8 @@ button {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 12px 10px;
+  gap: 6px;
+  padding: 8px 10px 8px;
   border: 1px solid var(--line-strong);
   border-radius: 14px;
   background: var(--bg-input);
@@ -3663,12 +3686,12 @@ button {
 }
 .chat-input-box textarea {
   width: 100%;
-  min-height: 72px;
-  max-height: 320px;
+  min-height: 36px;
+  max-height: 168px;
   resize: none;
   overflow-y: auto;
   border: 0;
-  padding: 2px 4px;
+  padding: 4px 4px;
   outline: none;
   background: transparent;
   color: var(--text);

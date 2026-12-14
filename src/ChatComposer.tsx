@@ -43,8 +43,8 @@ const preference = 'cc-desk.chat-model'
 /** Collapse large pastes into a Clipboard chip (Cursor / Codex style). */
 const PASTE_CHIP_MIN_LINES = 12
 const PASTE_CHIP_MIN_CHARS = 1600
-/** Auto-grow textarea cap — enough for ~12–14 lines like Cursor. */
-const TEXTAREA_MAX_PX = 320
+/** Auto-grow cap: start short, grow with content, then lock + scroll. */
+const TEXTAREA_MAX_PX = 168
 
 type PasteChip = { id: string; text: string; lines: number }
 
@@ -779,7 +779,7 @@ export function ChatComposer({
               ? '可继续补充说明…'
               : '向 Claude 提问… 可粘贴/拖入图片与文件，输入 / 可选用命令'
           }
-          rows={3}
+          rows={1}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
