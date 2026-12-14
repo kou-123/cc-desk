@@ -589,7 +589,15 @@ export default function App() {
     }
   }
 
+  /** True when there's nothing worth confirming — empty in-memory draft or blank disk session. */
   function isEmptySession(session: Session) {
+    if (chat.turns[session.id]?.messages?.length) return false
+    if ((session.messageCount || 0) > 0) {
+      const preview = (session.preview || '').trim()
+      if (preview && preview !== '(empty session)' && preview !== '新对话') {
+        return false
+      }
+    }
     if (!session.transcriptPath) return true
     if ((session.messageCount || 0) <= 0) return true
     const preview = (session.preview || '').trim()
@@ -634,15 +642,17 @@ export default function App() {
   const askDeleteSession = (session: Session) => {
     if (chat.turns[session.id]?.running) return showToast('请先停止当前回复', true)
     setCtx(null)
+    // Empty temporary draft: nothing on disk, nothing typed — delete immediately.
+    if (!session.transcriptPath && isEmptySession(session)) {
+      void performDeleteSession(session)
+      return
+    }
     const title = sessionTitle(session)
-    const emptyDraft = !session.transcriptPath && isEmptySession(session)
     setConfirmDlg({
       kind: 'session',
       session,
       title: '删除这条会话？',
-      body: emptyDraft
-        ? `「${title}」\n\n这是一条尚未落盘的草稿会话，删除后无法恢复。`
-        : `「${title}」\n\n将删除本地 transcript（等价于删掉 ~/.claude/projects 下对应 .jsonl）。\n不可恢复。`,
+      body: `「${title}」\n\n将删除本地 transcript（等价于删掉 ~/.claude/projects 下对应 .jsonl）。\n不可恢复。`,
     })
   }
 
