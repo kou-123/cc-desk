@@ -140,9 +140,52 @@ function groupTurns(messages: ChatBlock[]): Turn[] {
       steps.push(list[i])
       i += 1
     }
-    if (steps.length) turns.push({ type: 'assistant', steps })
+    if (steps.length) turns.push({ type: 'assistant', steps: dedupeAssistantSteps(steps) })
   }
   return turns
+}
+
+/** Drop flattened duplicate assistant bubbles; keep the markdown-rich copy. */
+function dedupeAssistantSteps(steps: ChatBlock[]): ChatBlock[] {
+  const out: ChatBlock[] = []
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
+  const overlap = (a: string, b: string) => {
+    const na = norm(a)
+    const nb = norm(b)
+    if (!na || !nb) return 0
+    if (na === nb || na.includes(nb) || nb.includes(na)) return 1
+    const wa = new Set(na.split(' ').filter((w) => w.length > 1))
+    const wb = new Set(nb.split(' ').filter((w) => w.length > 1))
+    if (!wa.size || !wb.size) return 0
+    let hit = 0
+    for (const w of wa) if (wb.has(w)) hit += 1
+    return hit / Math.min(wa.size, wb.size)
+  }
+  for (const step of steps) {
+    if (step.kind !== 'assistant' || !step.text) {
+      out.push(step)
+      continue
+    }
+    let merged = false
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (out[i].kind === 'user' || out[i].kind === 'compact') break
+      if (out[i].kind !== 'assistant' || !out[i].text) continue
+      const a = out[i].text || ''
+      const b = step.text
+      if (overlap(a, b) < 0.72) break
+      const aNl = (a.match(/\n/g) || []).length
+      const bNl = (b.match(/\n/g) || []).length
+      out[i] = {
+        ...out[i],
+        ...step,
+        text: aNl !== bNl ? (aNl > bNl ? a : b) : a.length >= b.length ? a : b,
+      }
+      merged = true
+      break
+    }
+    if (!merged) out.push(step)
+  }
+  return out
 }
 
 function turnMeta(steps: ChatBlock[]) {

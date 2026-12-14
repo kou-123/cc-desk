@@ -196,13 +196,21 @@ function startWorker(id, signature, bin, args, cwd, { permissionMode = null, mod
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 
+/** result.result is often a whitespace-crushed dump — avoid using it when we have real text. */
+function looksFlattenedDump(text) {
+  const t = String(text || '')
+  if (t.length < 120) return false
+  const nl = (t.match(/\n/g) || []).length
+  return nl < Math.max(2, Math.floor(t.length / 280))
+}
+
 // Only publish user-visible events. The init message can contain local configuration.
 function eventTranslator(send) {
   const streams = new Map()
   let sequence = 0
   let hasText = false
-  /** Coalesce main-scope reply onto one UI key so stream + final don't duplicate. */
-  let mainTextKey = null
+  /** One stable UI slot for the main reply — stream + final + result all land here. */
+  const MAIN_TEXT_KEY = 'main:reply'
   let result
   return {
     read(msg) {
@@ -229,13 +237,13 @@ function eventTranslator(send) {
         if (kind !== 'thinking' && kind !== 'text') return
         const piece = block?.[kind] ?? delta?.[kind]
         if (typeof piece !== 'string') return
-        const key = scope + ':' + stream.id + ':' + event.index
+        const key =
+          kind === 'text' && scope === 'main'
+            ? MAIN_TEXT_KEY
+            : scope + ':' + stream.id + ':' + event.index
         stream.blocks.set(event.index, { key, kind })
         if (piece) {
-          if (kind === 'text' && scope === 'main') {
-            hasText = true
-            mainTextKey = key
-          }
+          if (kind === 'text' && scope === 'main') hasText = true
           send({ type: kind === 'thinking' ? 'thinkingDelta' : 'delta', key, text: piece })
         }
       }
@@ -251,11 +259,8 @@ function eventTranslator(send) {
             const text = block[block.type]
             if (text) {
               if (block.type === 'text' && scope === 'main') {
-                // Reuse streamed key; avoid a second bubble with the same reply.
-                const key = match?.[1].key || mainTextKey || ('complete:' + sequence++)
                 hasText = true
-                mainTextKey = key
-                send({ type: 'text', key, text })
+                send({ type: 'text', key: MAIN_TEXT_KEY, text })
               } else {
                 send({
                   type: block.type,
@@ -283,12 +288,14 @@ function eventTranslator(send) {
       }
       if (msg.type === 'result' && scope === 'main') {
         result = msg
-        // result.result is often a flattened dump; never append if we already streamed.
-        if (!hasText && !msg.is_error && msg.result) {
-          hasText = true
-          mainTextKey = 'result'
-          send({ type: 'text', key: 'result', text: msg.result })
-        }
+        // result.result is usually a whitespace-crushed dump of the same reply.
+        // Never show it when we already streamed/finalized text, and never show
+        // obvious flattened dumps even as a fallback.
+        if (msg.is_error || !msg.result) return
+        if (hasText) return
+        if (looksFlattenedDump(msg.result)) return
+        hasText = true
+        send({ type: 'text', key: MAIN_TEXT_KEY, text: msg.result })
       }
     },
     finish(code, stderr) {

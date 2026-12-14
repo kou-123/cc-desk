@@ -163,7 +163,11 @@ export function usePanelChat(refresh: () => Promise<void>, restore: (meta: RunMe
               if (event.type === 'error') throw new Error(event.error)
               if (event.type === 'done') { complete = true; break }
               if (event.type === 'status') { phase = event.text; continue }
-              if (event.type === 'initial') { blocks = event.messages; continue }
+              if (event.type === 'initial') {
+                blocks = event.messages
+                indices.clear()
+                continue
+              }
               if (event.type === 'permission') { approvals.set(event.id, event); continue }
               if (event.type === 'permissionClosed') { approvals.delete(event.id); continue }
               const index = indices.get(event.key) ?? blocks.length
@@ -182,8 +186,74 @@ export function usePanelChat(refresh: () => Promise<void>, restore: (meta: RunMe
                 blocks[index] = { kind: 'work', role: 'assistant', tools: [{ ...tool, result: event.text }] }
               } else {
                 phase = '正在回复…'
-                const text = event.type === 'delta' ? (blocks[index]?.text || '') + event.text : event.text
-                blocks[index] = { kind: 'assistant', role: 'assistant', text }
+                const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
+                const preferFormatted = (a: string, b: string) => {
+                  const aNl = (a.match(/\n/g) || []).length
+                  const bNl = (b.match(/\n/g) || []).length
+                  if (aNl !== bNl) return aNl > bNl ? a : b
+                  return b.length >= a.length ? b : a
+                }
+                let incoming =
+                  event.type === 'delta'
+                    ? (blocks[index]?.text || '') + event.text
+                    : event.text
+                // Full replace must not crush a markdown reply with a flat dump.
+                if (
+                  event.type === 'text' &&
+                  blocks[index]?.kind === 'assistant' &&
+                  blocks[index].text
+                ) {
+                  const prev = blocks[index].text || ''
+                  const prevNorm = norm(prev)
+                  const nextNorm = norm(incoming)
+                  if (
+                    prevNorm &&
+                    nextNorm &&
+                    (prevNorm === nextNorm ||
+                      prevNorm.includes(nextNorm) ||
+                      nextNorm.includes(prevNorm))
+                  ) {
+                    incoming = preferFormatted(prev, incoming)
+                  }
+                }
+                let merged = false
+                const incomingNorm = norm(incoming)
+                if (incomingNorm.length > 80) {
+                  for (let i = blocks.length - 1; i >= 0; i--) {
+                    if (blocks[i]?.kind === 'user') break
+                    if (i === index || blocks[i]?.kind !== 'assistant' || !blocks[i].text) {
+                      continue
+                    }
+                    const prev = blocks[i].text || ''
+                    const prevNorm = norm(prev)
+                    if (
+                      !(
+                        prevNorm === incomingNorm ||
+                        prevNorm.includes(incomingNorm) ||
+                        incomingNorm.includes(prevNorm)
+                      )
+                    ) {
+                      continue
+                    }
+                    blocks[i] = {
+                      kind: 'assistant',
+                      role: 'assistant',
+                      text: preferFormatted(prev, incoming),
+                    }
+                    indices.set(event.key, i)
+                    if (
+                      index === blocks.length - 1 &&
+                      blocks[index]?.kind === 'assistant'
+                    ) {
+                      blocks.pop()
+                    }
+                    merged = true
+                    break
+                  }
+                }
+                if (!merged) {
+                  blocks[index] = { kind: 'assistant', role: 'assistant', text: incoming }
+                }
               }
             }
             if (lines.length) publish(true, phase)

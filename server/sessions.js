@@ -580,16 +580,23 @@ export async function getSessionContextUsage(sessionId) {
 
     let usedTokens = null
     // Compact boundary newer than last usage → trust postTokens (e.g. 250k → 8k).
-    if (
-      postCompactTokens != null &&
-      (usageIndex < 0 || usageIndex < postCompactIndex)
-    ) {
+    // Also trust postTokens when a later usage still reports a near-full cache
+    // (common with some third-party providers right after compact).
+    if (postCompactTokens != null && (usageIndex < 0 || usageIndex < postCompactIndex)) {
       usedTokens = postCompactTokens
     } else if (usage) {
-      usedTokens =
-        Number(usage.input_tokens || 0) +
-        Number(usage.cache_creation_input_tokens || 0) +
-        Number(usage.cache_read_input_tokens || 0)
+      const input = Number(usage.input_tokens || 0)
+      const create = Number(usage.cache_creation_input_tokens || 0)
+      const read = Number(usage.cache_read_input_tokens || 0)
+      usedTokens = input + create + read
+      if (
+        postCompactTokens != null &&
+        postCompactTokens + 20_000 < usedTokens &&
+        read > usedTokens * 0.85
+      ) {
+        // Inflated cache_read after compact — prefer the compact boundary figure.
+        usedTokens = postCompactTokens
+      }
     } else if (postCompactTokens != null) {
       usedTokens = postCompactTokens
     } else {
@@ -711,6 +718,38 @@ export async function getSessionMessages(sessionId, limit = 120, before = null) 
     work = null
   }
 
+  const normalizeReply = (text) => String(text || '').replace(/\s+/g, ' ').trim()
+
+  const replyOverlap = (a, b) => {
+    const na = normalizeReply(a)
+    const nb = normalizeReply(b)
+    if (!na || !nb) return 0
+    if (na === nb || na.includes(nb) || nb.includes(na)) return 1
+    const wa = new Set(na.split(' ').filter((w) => w.length > 1))
+    const wb = new Set(nb.split(' ').filter((w) => w.length > 1))
+    if (!wa.size || !wb.size) return 0
+    let hit = 0
+    for (const w of wa) if (wb.has(w)) hit += 1
+    return hit / Math.min(wa.size, wb.size)
+  }
+
+  const preferFormattedText = (a, b) => {
+    const aNl = (String(a).match(/\n/g) || []).length
+    const bNl = (String(b).match(/\n/g) || []).length
+    if (aNl !== bNl) return aNl > bNl ? a : b
+    return String(a).length >= String(b).length ? a : b
+  }
+
+  /** Look back past thinking/tool cards for the last assistant bubble in this turn. */
+  const findPrevAssistantIndex = () => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const kind = blocks[i].kind
+      if (kind === 'user' || kind === 'compact') break
+      if (kind === 'assistant') return i
+    }
+    return -1
+  }
+
   const pushVisible = ({
     role,
     text,
@@ -733,30 +772,17 @@ export async function getSessionMessages(sessionId, limit = 120, before = null) 
       thinkingMs: thinkingMs ?? null,
     }
     // Streamed transcripts often append growing / flattened assistant snapshots.
-    if (role === 'assistant' && blocks.length) {
-      const prev = blocks[blocks.length - 1]
-      if (prev.kind === 'assistant') {
+    if (role === 'assistant') {
+      const prevIdx = findPrevAssistantIndex()
+      if (prevIdx >= 0) {
+        const prev = blocks[prevIdx]
         const a = String(prev.text || '')
         const b = String(next.text || '')
-        const na = a.replace(/\s+/g, ' ').trim()
-        const nb = b.replace(/\s+/g, ' ').trim()
-        const same =
-          a &&
-          b &&
-          (b.startsWith(a) ||
-            a.startsWith(b) ||
-            a === b ||
-            (na && nb && (nb.startsWith(na) || na.startsWith(nb) || na === nb)))
-        if (same) {
-          // Prefer the version with real line breaks (markdown renders correctly).
-          const preferB =
-            (b.match(/\n/g) || []).length !== (a.match(/\n/g) || []).length
-              ? (b.match(/\n/g) || []).length > (a.match(/\n/g) || []).length
-              : b.length >= a.length
-          blocks[blocks.length - 1] = {
+        if (a && b && replyOverlap(a, b) >= 0.72) {
+          blocks[prevIdx] = {
             ...prev,
             ...next,
-            text: preferB ? b : a,
+            text: preferFormattedText(a, b),
             images: next.images?.length ? next.images : prev.images,
             files: next.files?.length ? next.files : prev.files,
             durationMs: next.durationMs ?? prev.durationMs,

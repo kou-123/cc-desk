@@ -340,8 +340,13 @@ export default function App() {
   const chat = usePanelChat(refresh, restoreRun)
   const selectedTurn = selectedSession && chat.turns[selectedSession.id]
   const isDraft = !!selectedSession && !selectedSession.transcriptPath
-  const latestMessages = selectedTurn?.messages ||
-    (historyId === selectedSession?.id ? messages : [])
+  // While generating, show the live turn. Once finished, prefer disk history so
+  // ephemeral stream artifacts (flat result dumps, duplicate keys) cannot linger.
+  const latestMessages = selectedTurn?.running
+    ? selectedTurn.messages
+    : historyId === selectedSession?.id && messages.length
+      ? messages
+      : selectedTurn?.messages || []
   const { messages: visibleMessages, cursor, loadOlder } = useOlderMessages(
     selectedSession?.id, latestMessages, detailScrollRef, showToast,
   )
