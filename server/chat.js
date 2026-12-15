@@ -196,7 +196,11 @@ function startWorker(id, signature, bin, args, cwd, { permissionMode = null, mod
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 
-/** result.result is often a whitespace-crushed dump — avoid using it when we have real text. */
+/** Match Claude Code / SDK practice: result.result often repeats assistant text. */
+function normalizeReplyText(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim()
+}
+
 function looksFlattenedDump(text) {
   const t = String(text || '')
   if (t.length < 120) return false
@@ -204,13 +208,28 @@ function looksFlattenedDump(text) {
   return nl < Math.max(2, Math.floor(t.length / 280))
 }
 
-// Only publish user-visible events. The init message can contain local configuration.
+function sameReplyText(a, b) {
+  const na = normalizeReplyText(a)
+  const nb = normalizeReplyText(b)
+  if (!na || !nb) return false
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true
+  return false
+}
+
+/**
+ * Translate Claude Code stream-json like the Agent SDK / interactive CLI:
+ * - Show stream deltas + assistant text blocks (keyed by message.id)
+ * - Treat result as a turn envelope; only use result.result when no assistant
+ *   text was ever shown (same rule as common stream-json parsers)
+ */
 function eventTranslator(send) {
   const streams = new Map()
   let sequence = 0
   let hasText = false
-  /** One stable UI slot for the main reply — stream + final + result all land here. */
-  const MAIN_TEXT_KEY = 'main:reply'
+  /** Last visible main-scope assistant text (for result dedupe). */
+  let lastAssistantText = ''
+  /** Active main text bubble key — stable per Claude message.id. */
+  let mainTextKey = 'main:reply'
   let result
   return {
     read(msg) {
@@ -227,7 +246,10 @@ function eventTranslator(send) {
       const event = msg.event
       if (msg.type === 'stream_event') {
         if (event?.type === 'message_start') {
-          streams.set(scope, { id: event.message.id, blocks: new Map() })
+          const mid = event.message?.id
+          streams.set(scope, { id: mid, blocks: new Map() })
+          // Official SDK: content blocks in one assistant message share message.id.
+          if (scope === 'main' && mid) mainTextKey = 'main:reply:' + mid
         }
         const stream = streams.get(scope)
         if (!stream) return
@@ -239,20 +261,25 @@ function eventTranslator(send) {
         if (typeof piece !== 'string') return
         const key =
           kind === 'text' && scope === 'main'
-            ? MAIN_TEXT_KEY
+            ? mainTextKey
             : scope + ':' + stream.id + ':' + event.index
         stream.blocks.set(event.index, { key, kind })
         if (piece) {
-          if (kind === 'text' && scope === 'main') hasText = true
+          if (kind === 'text' && scope === 'main') {
+            hasText = true
+            lastAssistantText = (lastAssistantText || '') + piece
+          }
           send({ type: kind === 'thinking' ? 'thinkingDelta' : 'delta', key, text: piece })
         }
       }
       if (msg.type === 'assistant') {
         const stream = streams.get(scope)
+        const mid = msg.message?.id
+        if (scope === 'main' && mid) mainTextKey = 'main:reply:' + mid
         for (const block of (msg.message?.content || [])) {
           if (block.type === 'text' || block.type === 'thinking') {
             // CLI can send one finalized block at a time, without its stream index.
-            const match = stream?.id === msg.message.id
+            const match = stream?.id === mid
               ? [...stream.blocks].find(([, item]) => item.kind === block.type)
               : undefined
             if (match) stream.blocks.delete(match[0])
@@ -260,7 +287,8 @@ function eventTranslator(send) {
             if (text) {
               if (block.type === 'text' && scope === 'main') {
                 hasText = true
-                send({ type: 'text', key: MAIN_TEXT_KEY, text })
+                lastAssistantText = text
+                send({ type: 'text', key: mainTextKey, text })
               } else {
                 send({
                   type: block.type,
@@ -288,14 +316,16 @@ function eventTranslator(send) {
       }
       if (msg.type === 'result' && scope === 'main') {
         result = msg
-        // result.result is usually a whitespace-crushed dump of the same reply.
-        // Never show it when we already streamed/finalized text, and never show
-        // obvious flattened dumps even as a fallback.
+        // Same as Agent SDK / stream-json parsers: result is the turn envelope.
+        // result.result repeats the assistant text — only use it as fallback when
+        // no assistant/stream text was shown (e.g. plain --print).
         if (msg.is_error || !msg.result) return
         if (hasText) return
+        if (sameReplyText(msg.result, lastAssistantText)) return
         if (looksFlattenedDump(msg.result)) return
         hasText = true
-        send({ type: 'text', key: MAIN_TEXT_KEY, text: msg.result })
+        lastAssistantText = msg.result
+        send({ type: 'text', key: mainTextKey, text: msg.result })
       }
     },
     finish(code, stderr) {
